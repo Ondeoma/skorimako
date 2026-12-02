@@ -138,7 +138,7 @@ object Main extends IOApp.Simple {
             new PushRoutes(pushStore, push.publicKey, sess).routes <+>
             peers.routes
         app = rest <+> new McpRoutes(rest, sess, cfg.api.publicUrl).routes
-        all = cfg.staticDir.fold(app)(d => app <+> spa(d))
+        all = cfg.staticDir.fold(app)(d => app <+> spa(d, sess.appNames))
         _ <- EmberServerBuilder.default[IO]
           .withHost(ipv4"0.0.0.0")
           .withPort(Port.fromInt(cfg.port).getOrElse(port"8080"))
@@ -185,7 +185,7 @@ object Main extends IOApp.Simple {
     ))
 
   /** ビルド済みの画面の配信。存在しないパスは index.html（SPA）。/rum.js はほかのサイトから読み込まれる。 */
-  private def spa(dir: String): HttpRoutes[IO] =
+  private def spa(dir: String, names: Request[IO] => IO[Map[String, String]]): HttpRoutes[IO] =
     Spa.routes(
       dir,
       Spa.startsWith("api", "auth", "mcp", "v1", "rum/", "oauth", "internal"),
@@ -197,6 +197,7 @@ object Main extends IOApp.Simple {
             "Access-Control-Allow-Origin" -> "*",
             "Cross-Origin-Resource-Policy" -> "cross-origin"
           )
-        else r
+        else r,
+      names
     )
 }
