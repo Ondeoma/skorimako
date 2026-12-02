@@ -74,6 +74,7 @@ def sideClass = Store.sideOpen.mapC(o => if (o) "side open" else "side")
       <div class="foot">
         <RouterLink to="/settings" class="item" active-class="active"><span class="ic">⚙️</span><span class="name">設定・APIキー</span></RouterLink>
         <RouterLink v-if="Store.isAdmin" to="/admin" class="item" active-class="active"><span class="ic">🛡</span><span class="name">管理</span></RouterLink>
+        <AccountSwitcher />
         <div class="me"><span class="name">{{ userName }}</span><button class="ghost small" @click="logout()">ログアウト</button></div>
       </div>
     </aside>
