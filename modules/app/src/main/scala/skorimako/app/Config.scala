@@ -43,8 +43,7 @@ object Config {
       dbUser <- required("DATABASE_USER")
       dbPass <- required("DATABASE_PASSWORD")
       pub <- required("PUBLIC_URL")
-      devLogin = enabled("DEV_LOGIN")
-      _ <- Either.cond(!(devLogin && pub.startsWith("https://")), (), "DEV_LOGIN（開発用のログイン）は https の PUBLIC_URL では使えません")
+      devLogin <- devLogin(pub)
       oidc <- (opt("OIDC_ISSUER"), opt("OIDC_CLIENT_ID"), opt("OIDC_CLIENT_SECRET")) match {
         case (Some(_), Some(_), Some(_)) if devLogin =>
           Left("DEV_LOGIN（開発用のログイン）は OIDC と同時には使えません。本番では DEV_LOGIN を外してください")

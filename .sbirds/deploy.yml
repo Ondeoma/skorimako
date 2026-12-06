@@ -1,0 +1,14 @@
+# sweka（プレビュー・デプロイの窓口）に渡す、動かし方の記述. 書き方は sweka の docs/design.md の 2 章
+main: skorimako.app.Main
+port: 8101
+health: /healthz
+static: true
+memory: 1280
+preview:
+  postgres: true
+  env:
+    DEV_LOGIN: "true"
+    APP_SECRET: "${random}"
+    DATA_DIR: "/tmp/skorimako-data"
+    STORAGE_DIR: "/tmp/skorimako-storage"
+    DUCKDB_MEMORY: "384MB"
