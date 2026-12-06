@@ -32,6 +32,25 @@ object ApiCatalog {
     ),
     Endpoint("GET", "/api/traces/services?start=&end=", "サービスの一覧（トレースの数・エラーの数）"),
     Endpoint("GET", "/api/traces/{traceId}", "トレースのスパンをすべて"),
+    Endpoint(
+      "GET",
+      "/api/errors?start=&end=&service=&environment=&status=open|resolved|ignored&q=&sort=count|recent|new&limit=",
+      "エラーの種類の一覧（例外の種類ごとのまとめ。期間の回数と区切りごとの回数。start・end はマイクロ秒、既定は直近24時間）"
+    ),
+    Endpoint("GET", "/api/errors/facets", "エラーの一覧の絞り込みの候補（サービス・環境）"),
+    Endpoint(
+      "GET",
+      "/api/errors/{id}?start=&end=",
+      "エラーの種類の詳細（代表のスタックトレース・メッセージの例・版ごとの回数・関連するトレース・エラーコードの定義へのリンク）"
+    ),
+    Endpoint("PUT", "/api/errors/{id}/status", "エラーの種類の状態を変える {status: open|resolved|ignored}"),
+    Endpoint("GET", "/api/errors/notify", "エラーの通知の設定"),
+    Endpoint(
+      "PUT",
+      "/api/errors/notify",
+      "エラーの通知の設定（管理者） {destinationIds, notifyNew, notifyRegression, notifySpike, intervalMinutes, services}"
+    ),
+    Endpoint("GET", "/api/errors/deliveries?limit=", "エラーの通知の送信の記録（管理者）"),
     Endpoint("GET", "/api/services/map?stream=default&start=&end=", "サービスごとの要求・エラー・所要時間と、サービス間の呼び出し（トレースから）"),
     Endpoint("GET", "/api/services/series?service=&start=&end=", "サービスの時系列（要求・エラー・p95）"),
     Endpoint(

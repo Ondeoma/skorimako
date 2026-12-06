@@ -5,19 +5,14 @@ import cats.effect.*
 import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
-import org.http4s.*
 import org.http4s.client.Client
-import org.http4s.headers.`Content-Type`
-import sbirds.auth.Crypto
 import skorimako.auth.SecretBox
 import skorimako.core.*
 import skorimako.db.*
 import skorimako.engine.*
-import sbirds.net.NetGuard
 import sbirds.push.PushMessage
 import skorimako.shared.*
 
-import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.util.UUID
 import scala.concurrent.duration.*
@@ -224,152 +219,65 @@ final class AlertService(store: AlertStore,
 
   // ---------------------------------------------------------------- 通知
 
-  /** 通知先が内部のネットワークでないか（WEBHOOK_DENY_PRIVATE=true のときだけ確かめる。stui は社内に置くことが多いため既定では許す）。 */
-  def allowedHost(url: String): IO[Boolean] =
-    if !cfg.webhookDenyPrivate then IO.pure(true) else NetGuard.isAllowed(url, NetGuard.Policy.publicOnly)
+  /** 通知先へ送るもの（エラーの通知と共通）。 */
+  val notifier: Notifier = new Notifier(http, box, cfg, stui, stats, mailer)
+
+  def allowedHost(url: String): IO[Boolean] = notifier.allowedHost(url)
 
   private def ruleUrl(id: UUID): String = s"${cfg.publicUrl}/alerts/$id"
 
-  /** 通知の見出し・本文・リンク（stui のチャンネルとメール）。 */
-  def message(d: DeliveryRow): (String, String, String) = {
+  /** 通知の中身。 */
+  def notice(d: DeliveryRow): Notice = {
+    val hits = d.hits.as[List[AlertHitDto]].getOrElse(Nil)
     val (icon, label) = AlertService.label(d.eventState)
     val test = d.eventState == "test"
     val detail = if test then "skorimako からの通知の試験です" else d.message.stripPrefix(d.ruleName + ": ")
     val where = if test then "" else s"${StreamType.label(d.streamType)} / ${d.stream}"
-    (
-      s"$icon [$label] ${d.ruleName}",
-      List(detail, where).filter(_.nonEmpty).mkString("\n"),
-      if test then cfg.publicUrl else ruleUrl(d.ruleId)
+    val url = if test then cfg.publicUrl else ruleUrl(d.ruleId)
+    val webhook = Json.obj(
+      "event" -> s"alert.${d.eventState}".asJson,
+      "rule" -> Json.obj(
+        "id" -> d.ruleId.asJson,
+        "name" -> d.ruleName.asJson,
+        "op" -> d.op.asJson,
+        "threshold" -> d.threshold.asJson,
+        "streamType" -> d.streamType.asJson,
+        "stream" -> d.stream.asJson
+      ),
+      "value" -> d.value.asJson,
+      "hits" -> hits.asJson,
+      "message" -> d.message.asJson,
+      "url" -> url.asJson,
+      "at" -> d.at.asJson
+    )
+    Notice(
+      s"alert.${d.eventState}",
+      icon,
+      label,
+      d.ruleName,
+      detail,
+      where,
+      url,
+      if test then "skorimako を開く" else "詳しく見る",
+      webhook,
+      "アラート"
     )
   }
 
-  /** メールの件名と本文（プレーンテキスト）。 */
-  def mail(d: DeliveryRow): (String, String) = {
-    val (title, text, url) = message(d)
-    (s"[skorimako] $title", s"$text\n\n$url\n\n-- \nskorimako のアラートの通知です（通知先: メール）。\n")
+  /** 通知の見出し・本文・リンク（stui のチャンネルとメール）。 */
+  def message(d: DeliveryRow): (String, String, String) = {
+    val n = notice(d)
+    (n.title, n.text, n.url)
   }
+
+  /** メールの件名と本文（プレーンテキスト）。 */
+  def mail(d: DeliveryRow): (String, String) = notifier.mail(notice(d))
 
   /** 通知の本文。stui は Markdown、Slack は mrkdwn、webhook は JSON。 */
-  def payload(d: DeliveryRow): Json = {
-    val hits = d.hits.as[List[AlertHitDto]].getOrElse(Nil)
-    val (icon, label) = AlertService.label(d.eventState)
-    val detail =
-      if d.eventState == "test" then "skorimako からの通知の試験です"
-      else d.message.stripPrefix(d.ruleName + ": ")
-    val test = d.eventState == "test"
-    val where = if test then "" else s"${StreamType.label(d.streamType)} / ${d.stream}"
-    val url = if test then cfg.publicUrl else ruleUrl(d.ruleId)
-    d.kind match {
-      case DestinationKind.Webhook =>
-        Json.obj(
-          "event" -> s"alert.${d.eventState}".asJson,
-          "rule" -> Json.obj(
-            "id" -> d.ruleId.asJson,
-            "name" -> d.ruleName.asJson,
-            "op" -> d.op.asJson,
-            "threshold" -> d.threshold.asJson,
-            "streamType" -> d.streamType.asJson,
-            "stream" -> d.stream.asJson
-          ),
-          "value" -> d.value.asJson,
-          "hits" -> hits.asJson,
-          "message" -> d.message.asJson,
-          "url" -> url.asJson,
-          "at" -> d.at.asJson
-        )
-      case DestinationKind.Slack =>
-        Json.obj(
-          "username" -> "skorimako".asJson,
-          "text" -> s"$icon *[$label] ${d.ruleName}*\n$detail\n$where  <$url|${
-              if test then "skorimako を開く" else "詳しく見る"
-            }>".asJson
-        )
-      case _ =>
-        Json.obj(
-          "username" -> "skorimako".asJson,
-          "text" -> s"$icon **[$label] ${d.ruleName}**\n$detail\n$where  [${
-              if test then "skorimako を開く" else "詳しく見る"
-            }]($url)".asJson
-        )
-    }
-  }
+  def payload(d: DeliveryRow): Json = notifier.payload(d.kind, notice(d))
 
   def send(d: DeliveryRow): IO[OutboxResult] =
-    sendRaw(d).flatTap { r =>
-      val result = r match {
-        case OutboxResult.Sent => "sent"
-        case _: OutboxResult.Skip => "skipped"
-        case _: OutboxResult.Retry => "retry"
-      }
-      IO(stats.inc("skorimako_alert_notifications_total", Map("result" -> result)))
-    }
-
-  private def sendRaw(d: DeliveryRow): IO[OutboxResult] =
-    d.kind match {
-      case DestinationKind.StuiDm =>
-        d.targetUserId match {
-          case None => IO.pure(OutboxResult.Skip("宛先の人がいません"))
-          case Some(u) =>
-            val text = payload(d.copy(kind = DestinationKind.Stui)).hcursor.get[String]("text").getOrElse(d.message)
-            stui.notify(u, text)
-        }
-      case DestinationKind.StuiChannel =>
-        d.targetUserId match {
-          case None => IO.pure(OutboxResult.Skip("通知先を作った人がいません（通知先を設定し直してください）"))
-          case Some(u) =>
-            val (title, text, url) = message(d)
-            stui.notifyChannel(u, d.url, title, text, url)
-        }
-      case DestinationKind.Email => sendMail(d)
-      case _ => sendHttp(d)
-    }
-
-  /** メールで送る（宛先ごとに 1 通. 途中で失敗したら送り直す. 送り直しでは、届いた宛先にも重ねて届くことがある）。 */
-  private def sendMail(d: DeliveryRow): IO[OutboxResult] =
-    (mailer, DestinationKind.emails(d.url)) match {
-      case (None, _) => IO.pure(OutboxResult.Skip("メールの送信が設定されていません（SMTP_HOST など）"))
-      case (_, Left(e)) => IO.pure(OutboxResult.Skip(e))
-      case (Some(m), Right(to)) =>
-        val (subject, body) = mail(d)
-        to.traverse_(a => m.send(sbirds.mail.Mail(a, "", subject, body))).timeout(60.seconds).attempt.map {
-          case Right(_) => OutboxResult.Sent
-          // 宛先のアドレスを SMTP のサーバーが受け付けない（送り直しても同じ）
-          case Left(e: jakarta.mail.SendFailedException) if Option(e.getInvalidAddresses).exists(_.nonEmpty) =>
-            OutboxResult.Skip("宛先のアドレスを受け付けられませんでした")
-          case Left(e) => OutboxResult.Retry(s"メールを送れませんでした（${e.getClass.getSimpleName}）")
-        }
-    }
-
-  private def sendHttp(d: DeliveryRow): IO[OutboxResult] =
-    allowedHost(d.url).flatMap {
-      case false => IO.pure(OutboxResult.Skip("送信先が内部のネットワークのため送りませんでした"))
-      case true =>
-        val body = payload(d).noSpaces
-        val sig =
-          d.secret.flatMap(box.decrypt).map(k => "sha256=" + Crypto.hmacHex(k, body.getBytes(StandardCharsets.UTF_8)))
-        Uri.fromString(d.url).toOption match {
-          case None => IO.pure(OutboxResult.Skip("URL が正しくありません"))
-          case Some(uri) =>
-            // 署名した文字列をそのまま送る（circe のエンコーダーを通すと JSON の文字列として包まれてしまう）
-            val req = Request[IO](Method.POST, uri).withEntity(body)(using EntityEncoder.stringEncoder)
-              .withContentType(`Content-Type`(MediaType.application.json))
-              .putHeaders(
-                "User-Agent" -> "skorimako-alert",
-                "X-Skorimako-Event" -> s"alert.${d.eventState}",
-                "X-Skorimako-Delivery" -> d.id.toString
-              )
-            val signed = sig.fold(req)(s => req.putHeaders("X-Skorimako-Signature" -> s))
-            http.run(signed).use(r => IO.pure(r.status.code)).timeout(15.seconds).attempt.map {
-              case Right(c) if c >= 200 && c < 300 => OutboxResult.Sent
-              case Right(c) if c == 404 || c == 410 => OutboxResult.Skip(s"HTTP $c")
-              case Right(c) => OutboxResult.Retry(s"HTTP $c")
-              case Left(_: java.util.concurrent.TimeoutException) => OutboxResult.Retry("時間切れ")
-              // 確かめた後に名前の向き先が変わったとき（http は確かめた IP にそのままつなぐ）
-              case Left(_: NetGuard.Rejected) => OutboxResult.Skip("送信先が内部のネットワークのため送りませんでした")
-              case Left(_) => OutboxResult.Retry("接続できませんでした")
-            }
-        }
-    }
+    notifier.send(NoticeTarget(d.id, d.kind, d.url, d.secret, d.targetUserId), notice(d))
 
   /** 通知先を試す（その場で送り、結果を返す）。 */
   def test(dest: UUID): IO[Either[String, String]] =

@@ -89,6 +89,9 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
     } yield (us(start), us(end))
   }
 
+  private def at(i: java.time.Instant): String = McpRoutes.at(i)
+  private def ver(v: String): String = McpRoutes.ver(v)
+
   private def time(us: Long): String =
     java.time.Instant.ofEpochMilli(us / 1000).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime.toString.replace(
       'T',
@@ -393,6 +396,81 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
         ))
     },
     Tool(
+      "list_errors",
+      "エラーの種類（例外・エラーのログを種類ごとにまとめたもの）の一覧。どんなエラーが・いつから・何回・どの版で・どのコードで出ているか。" +
+        "ログを読むより先にこれで全体をつかむ。詳しくは get_error。",
+      schema(
+        Nil,
+        (timeProps.map((k, v) => if k == "minutes" then k -> int("直近の何分を対象にするか（既定1440 = 24時間）") else k -> v) ++ List(
+          "service" -> str("サービス名（service.name。RUM はアプリの名前）"),
+          "environment" -> str("環境（deployment.environment）"),
+          "status" -> str("open（未対応）・resolved（対応済み）・ignored（無視）"),
+          "q" -> str("見出し・例外の型・エラーコード・場所の一部"),
+          "sort" -> str("count（期間の回数の多い順。既定）・recent（最後に出た順）・new（初めて出た順）"),
+          "limit" -> int("件数（既定30、最大200）")
+        ))*
+      ),
+      readOnly = true
+    ) {
+      (call, a) =>
+        range(a.withFocus(j =>
+          if j.hcursor.get[Int]("minutes").isRight || j.hcursor.get[String]("start").isRight then j
+          else j.deepMerge(Json.obj("minutes" -> 1440.asJson))
+        )).withArgs {
+          (start, end) =>
+            val u = List(
+              "service" -> opt(a, "service"),
+              "environment" -> opt(a, "environment"),
+              "status" -> opt(a, "status"),
+              "q" -> opt(a, "q"),
+              "sort" -> opt(a, "sort")
+            ).collect { case (k, Some(v)) => k -> v }.foldLeft(
+              path("api", "errors").withQueryParam("start", start).withQueryParam("end", end)
+                .withQueryParam("limit", math.min(200, math.max(1, a.get[Int]("limit").getOrElse(30))))
+            )((u, kv) => u.withQueryParam(kv._1, kv._2))
+            call(Method.GET, u).map(_.map { j =>
+              val gs = j.as[List[ErrorGroupDto]].getOrElse(Nil)
+              if gs.isEmpty then "この期間にエラーはありません。"
+              else
+                ("id\t状態\tサービス\t期間の回数\t全体\t初めて\t最後\t最後の版\tコード・型\t見出し\t場所" :: gs.map { g =>
+                  val st = ErrorStatus.label(g.status) + g.regressedAt.map(_ => "（再発あり）").getOrElse("")
+                  val env = if g.environment.isEmpty then "" else s"(${g.environment})"
+                  val what = List(g.errorCode, Option(g.exceptionType).filter(_.nonEmpty)).flatten.mkString(" ")
+                  s"${g.id}\t$st\t${g.service}$env\t${g.rangeCount}\t${g.count}\t${at(g.firstSeen)}\t${at(g.lastSeen)}\t${ver(g.lastVersion)}\t$what\t${g.title.replace("\t", " ").take(160)}\t${g.culprit}"
+                }).mkString("\n")
+            })
+        }
+    },
+    Tool(
+      "get_error",
+      "エラーの種類の詳細: 代表のスタックトレースとメッセージ、版ごとの回数（初めて出た版）、メッセージの例と関連するトレースの ID（get_trace で開ける）、" +
+        "エラーコードの定義・コミットへのリンク。",
+      schema(List("id"), (timeProps.filter(_._1 == "minutes") :+ ("id" -> str("エラーの種類の ID（list_errors の id）")))*),
+      readOnly = true
+    ) {
+      (call, a) =>
+        need(a, "id").withArgs { id =>
+          val end = System.currentTimeMillis() * 1000
+          val start = end - a.get[Int]("minutes").getOrElse(1440).toLong * 60 * 1000000
+          call(Method.GET, path("api", "errors", id).withQueryParam("start", start).withQueryParam("end", end)).map(
+            _.map(j => j.as[ErrorDetailDto].fold(_ => j.spaces2, McpRoutes.errorText))
+          )
+        }
+    },
+    Tool(
+      "set_error_status",
+      "エラーの種類の状態を変える。resolved（対応済み。そのとき見ていた版より新しい版で出たら再発として未対応に戻る）・ignored（無視。通知しない）・open（未対応）。",
+      schema(List("id", "status"), "id" -> str("エラーの種類の ID"), "status" -> str("open・resolved・ignored")),
+      readOnly = false
+    ) {
+      (call, a) =>
+        (need(a, "id"), need(a, "status")).tupled.withArgs { (id, st) =>
+          call(Method.PUT, path("api", "errors", id, "status"), Some(Json.obj("status" -> st.asJson))).map(_.map(j =>
+            j.as[ErrorGroupDto].fold(_ => j.spaces2, g => s"「${g.title}」を${ErrorStatus.label(g.status)}にしました。")
+          ))
+        }
+    },
+    Tool(
       "list_api_endpoints",
       "REST API の一覧。専用のツールがない操作（アラート・ダッシュボードの作成など）は call_api で行える。",
       schema(Nil),
@@ -480,11 +558,56 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
       "skorimako（ログ・メトリクス・トレース・フロントエンドの観測データの基盤）を調べるツールです。" +
         "list_streams でデータの入れ物を、get_stream_schema で列を確かめ、search_logs・query_metrics・search_traces・get_trace で調べます。" +
         "集計は query_sql（DuckDB の SQL）で自由に書けます。アラートの状態は list_alerts・list_alert_events。" +
+        "本番で起きているエラーは、まず list_errors（例外の種類ごとのまとめ）で見て、get_error でスタックトレース・版・関連するトレースを調べます。" +
         "専用のツールがない操作は list_api_endpoints で REST API を調べ、call_api で行えます。権限はこの APIキーの持ち主と同じです。"
   }
 }
 
 object McpRoutes {
+
+  def at(i: java.time.Instant): String =
+    i.atZone(java.time.ZoneId.systemDefault()).toLocalDateTime.toString.replace('T', ' ').take(19)
+
+  def ver(v: String): String = if ErrorVersion.unknown(v) then "（不明）" else v
+
+  /** エラーの種類の詳細を、エージェントが読みやすい文にする（スタックトレースは 60 行まで）。 */
+  def errorText(d: ErrorDetailDto): String = {
+    val g = d.group
+    val stack = d.stacktrace.linesIterator.take(60).mkString("\n")
+    List(
+      s"# ${g.title}",
+      s"id: ${g.id}",
+      s"状態: ${ErrorStatus.label(g.status)}" + d.statusBy.map(u => s"（${u.name}）").getOrElse("") +
+        g.regressedAt.map(r => s"・最後の再発 ${at(r)}（${g.regressionCount}回）").getOrElse(""),
+      s"サービス: ${g.service}" + (if g.environment.isEmpty then "" else s"（環境 ${g.environment}）") +
+        s"・見つけたところ: ${ErrorSource.label(g.source)}（${g.streamType}/${g.stream}）",
+      s"エラーコード: ${g.errorCode.getOrElse("なし")}" + d.codeUrl.map(u => s"（定義: $u）").getOrElse(""),
+      s"例外の型: ${if g.exceptionType.isEmpty then "なし" else g.exceptionType}",
+      s"場所: ${if g.culprit.isEmpty then "不明" else g.culprit}",
+      s"回数: 期間 ${g.rangeCount}・全体 ${g.count}。初めて ${at(g.firstSeen)}（版 ${ver(g.firstVersion)}）・最後 ${at(g.lastSeen)}（版 ${ver(g.lastVersion)}）",
+      "",
+      "## 版ごとの回数",
+      d.versions.map(v =>
+        s"- ${ver(v.version)}: ${v.count}回（${at(v.firstSeen)}〜${at(v.lastSeen)}）" +
+          v.commitUrl.map(u => s" $u").getOrElse("")
+      ).mkString("\n"),
+      "",
+      "## 代表のメッセージ",
+      d.message.take(2000),
+      "",
+      "## スタックトレース",
+      if stack.isEmpty then "（なし）" else stack,
+      "",
+      "## 鍵に使ったフレーム",
+      if d.frames.isEmpty then "（なし。メッセージで分けています）" else d.frames.mkString("\n"),
+      "",
+      "## 例（新しい順）",
+      d.samples.take(10).map(x =>
+        s"- ${at(x.at)} 版 ${ver(x.version)}" + x.traceId.map(t => s" trace_id=$t").getOrElse("") +
+          s": ${x.message.linesIterator.nextOption().getOrElse("").take(300)}"
+      ).mkString("\n")
+    ).mkString("\n")
+  }
 
   /** 1 回の要求（バッチ）で実行できる tools/call の数。 */
   val MaxBatchCalls = 10

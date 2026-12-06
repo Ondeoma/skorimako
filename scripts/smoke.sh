@@ -21,7 +21,10 @@ curl -sS -X POST "$BASE/v1/logs" "${A[@]}" -d '{"resourceLogs":[{"resource":{"at
  "scopeLogs":[{"logRecords":[
   {"timeUnixNano":"'$NOW'","severityNumber":9,"body":{"stringValue":"request ok"},"attributes":[{"key":"http.status_code","value":{"intValue":"200"}}]},
   {"timeUnixNano":"'$NOW'","severityNumber":17,"body":{"stringValue":"timeout while calling db"},"traceId":"'$TRACE'","spanId":"'$CHILD'",
-   "attributes":[{"key":"http.status_code","value":{"intValue":"500"}}]}]}]}]}'; echo " logs"
+   "attributes":[{"key":"http.status_code","value":{"intValue":"500"}}]},
+  {"timeUnixNano":"'$NOW'","severityNumber":17,"body":{"stringValue":"[SMOKE-9001] 500 注文の確定に失敗しました: order 42"},"traceId":"'$TRACE'","spanId":"'$ROOT'",
+   "attributes":[{"key":"exception.type","value":{"stringValue":"java.lang.IllegalStateException"}},
+    {"key":"exception.stacktrace","value":{"stringValue":"java.lang.IllegalStateException: order 42\n\tat smoke.api.OrderRoutes.create(OrderRoutes.scala:12)"}}]}]}]}]}'; echo " logs"
 
 curl -sS -X POST "$BASE/v1/traces" "${A[@]}" -d '{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"smoke-api"}}]},
  "scopeSpans":[{"spans":[
@@ -49,5 +52,9 @@ echo "--- metrics rate"; j -X POST "$BASE/api/query/metrics" -d '{"metric":"http
 echo "--- trace"; j "$BASE/api/traces/$TRACE" | python3 -c 'import json,sys; d=json.load(sys.stdin); print([ (s["operation_name"], s["duration"]) for s in d.get("spans",[])] or d)'
 echo "--- trace search"; j -X POST "$BASE/api/traces/search" -d '{"start":'$((NOWU-3600000000))',"end":'$((NOWU+60000000))',"errorsOnly":true}' \
   | python3 -c 'import json,sys; print([(t["rootName"], t["spanCount"], t["errorCount"]) for t in json.load(sys.stdin)])'
+echo "--- errors"; j "$BASE/api/errors?service=smoke-api&status=" \
+  | python3 -c 'import json,sys; print([(g["errorCode"], g["exceptionType"], g["rangeCount"], g["culprit"]) for g in json.load(sys.stdin)])'
+echo "--- mcp list_errors"; curl -sS -X POST "$BASE/mcp" "${A[@]}" -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_errors","arguments":{"service":"smoke-api","minutes":60}}}' \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["content"][0]["text"])'
 echo "--- mcp"; curl -sS -X POST "$BASE/mcp" "${A[@]}" -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_streams","arguments":{}}}' \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["content"][0]["text"])'

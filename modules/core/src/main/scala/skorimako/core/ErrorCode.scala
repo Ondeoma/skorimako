@@ -5,7 +5,7 @@ package skorimako.core
  * 1xxx: 認証・共通（1001〜: 共通, 1101〜: ログイン, 1201〜: ユーザー・APIキー）,
  * 2xxx: 観測データの取り込み（OTLP・JSON・remote write・RUM）, 3xxx: ストリーム・検索・取り込みのルール,
  * 4xxx: アラート・ミュート・通知先, 5xxx: ダッシュボード, 6xxx: 外部との連携（6001〜: プッシュ, 6101〜: stui, 6201〜: MCP）,
- * 7xxx: ノード間の問い合わせ, 9xxx: サーバー内部・バックグラウンドの処理.
+ * 7xxx: ノード間の問い合わせ, 8xxx: エラーの集約, 9xxx: サーバー内部・バックグラウンドの処理.
  * Prometheus 互換の API・MCP（JSON-RPC）・OAuth の応答は、それぞれの決まりの形のまま（ここのコードは使わない）.
  */
 enum ErrorCode(val code: String, val status: Int, val message: String) extends sbirds.shared.ErrorCode {
@@ -79,6 +79,9 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case McpApiKeyRequired extends ErrorCode("SKORIMAKO-6201", 401, "APIキー（Authorization: Bearer）が必要です")
   case PeerSignatureInvalid extends ErrorCode("SKORIMAKO-7001", 403, "ノード間の要求の署名が正しくありません")
   case PeerRequestInvalid extends ErrorCode("SKORIMAKO-7002", 400, "ノード間の要求の内容が正しくありません")
+  case ErrorGroupNotFound extends ErrorCode("SKORIMAKO-8001", 404, "エラーの種類が見つかりません")
+  case ErrorStatusInvalid extends ErrorCode("SKORIMAKO-8002", 400, "状態は open・resolved・ignored のどれかです")
+  case ErrorNotifyInvalid extends ErrorCode("SKORIMAKO-8003", 400, "エラーの通知の設定が正しくありません")
   case Unexpected extends ErrorCode("SKORIMAKO-9001", 500, "サーバーでエラーが発生しました")
   case PurgeFailed extends ErrorCode("SKORIMAKO-9101", 500, "期限切れのデータの削除に失敗しました")
   case SelfMonitorFailed extends ErrorCode("SKORIMAKO-9102", 500, "自己監視の取り込みに失敗しました")
@@ -95,4 +98,7 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case QueryRunFailed extends ErrorCode("SKORIMAKO-9113", 500, "検索できませんでした")
   case PromEvalFailed extends ErrorCode("SKORIMAKO-9114", 500, "PromQL を評価できませんでした")
   case McpToolFailed extends ErrorCode("SKORIMAKO-9115", 500, "MCP のツールの実行に失敗しました")
+  case ErrorAggregationFailed extends ErrorCode("SKORIMAKO-9116", 500, "エラーの集約に失敗しました")
+  case ErrorDeliveryFailed extends ErrorCode("SKORIMAKO-9117", 500, "エラーの通知の送信に失敗しました")
+  case ErrorPurgeFailed extends ErrorCode("SKORIMAKO-9118", 500, "保持期間を過ぎたエラーの集約の削除に失敗しました")
 }

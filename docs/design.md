@@ -79,6 +79,8 @@ skorimako はチームのためのオブザーバビリティ基盤です（ロ�
 - `ingest_stat(day, stream_id, rows, bytes)`
 - `rum_app(id, name, token, origins, stream)`
 - `alert_rule`・`alert_event`・`alert_destination`・`alert_delivery`（送信待ちの表）
+- `error_group`（種類ごとに 1 行。フィンガープリント・状態・回数・最初と最後の版・代表）・`error_hourly`（時間ごとの回数）・`error_version`（版ごとの回数）・
+  `error_sample`（発生の例。種類ごとに 20 件）・`error_notify_setting`（通知の設定。全体で 1 行）・`error_delivery`（エラーの通知の送信待ち）
 - `dashboard(id, name, description, panels jsonb)`
 - `app_user`・`user_group`・`group_member`・`session`・`login_state`・`api_key`・`job_lock`・`audit_log`
 
@@ -155,6 +157,49 @@ skorimako はチームのためのオブザーバビリティ基盤です（ロ�
   stui の `GET /api/channels` で確かめる。送るときはその人のトークンで `POST /api/apps/notify`（channel 付き）を呼ぶ（401 は連携を外す。403・404 は送り直さない）。
 - メール（kind email）: url は宛先のアドレス（カンマ区切り・10 件まで）。SMTP（`SMTP_HOST` など。sbirds-lib の Mailer）で宛先ごとに 1 通送る。未設定なら送らない。
 
+## 6.1 エラーの集約
+
+例外の種類ごとにまとめて、「どんなエラーが・いつから・何回・どの版で・どのコードで」を画面（`/errors`）・REST（`/api/errors`）・MCP で見る。
+
+- 流れ: 取り込み（変換の後、書き出す前）が成功したら、行を待ち行列（5000 回分。あふれたら捨てて `skorimako_errors_dropped_batches_total` を数える）に入れるだけにする。
+  5 秒ごとに取り出し、エラーを取り出してフィンガープリントごとに足し合わせてから DB に書く（取り込みの応答を遅くしない。ノードごとに動く）。
+  `ERROR_GROUPING=false` で止める。メトリクスは対象外。
+- 取り出すもの（`ErrorExtract`）:
+  - ログ: `severity_number` が 17 以上、`severity_text`（なければ `level`）が ERROR・FATAL など、または `exception_type`・`exception_stacktrace` の列がある行。
+    sbirds-lib の `Log.report`（`[SKEA-2005] 500 メッセージ: 詳細 (METHOD ルート)`）の先頭のコードをエラーコードにする。例外は logback の OpenTelemetry の
+    appender が付ける `exception.type`・`exception.message`・`exception.stacktrace`
+  - トレース: `status_code` が ERROR のスパンの、最後の `exception` のイベント（型・メッセージ・スタックトレース）。イベントがなければ `status_message`
+  - RUM: `event_type` が error の行（`error_type`・`message`・`stack`）。サービスはアプリ（`app`）、版は `version`・`app_version`
+  - 環境は `deployment_environment_name`・`deployment_environment`・`environment`・`env`、版は `service_version`（なければ空）
+- 重なりを除く: 同じ例外がログ（コード付き）とスパンの例外の両方に出るので、スパンの例外は 1 回分（5 秒）遅らせ、その間に同じトレースの ID の
+  エラーのログを見ていたら数えない（トレースの ID は 5 分覚える）。ログとスパンが別のノードに届いたときは両方を数えることがある。
+- フィンガープリント（`ErrorFingerprint`）: `sha256("v1|サービス|環境|鍵")` の先頭 32 文字。鍵は
+  - エラーコードがあれば「コード＋例外の型＋フレーム」（メッセージは使わない。同じコードは詳細が違っても同じ種類）
+  - なければ「例外の型＋フレーム」。フレームもなければ「例外の型＋正規化したメッセージ」
+  - フレーム: スタックトレースの上から、自分のコード（サービス名のパッケージ → `sbirds.` → ライブラリ（java.・scala.・cats.・org.http4s. など）以外）の
+    フレームを 5 つ。行番号は使わない。Java のラムダ・`$1`・16 進の ID、JavaScript のオリジン・クエリ・ビルドのハッシュ（`index-3f9a1c.js`）を除く
+  - メッセージの正規化: UUID・メールアドレス・URL・IP・16 進・ID・引用符の中・数字を `<uuid>`・`<n>` などに置き換える
+- 見出しは最初に見たメッセージの 1 行目（200 文字）。代表のメッセージ・スタックトレースは最後に見たもの。`culprit` は最上位の自分のコードのフレーム。
+- 保存（6.1 の表）: 種類ごとに 1 行を、取り出しのたびに `insert … on conflict` と `select … for update` で足し合わせる（複数ノードでも数え落とさない）。
+  回数は 1 時間ごと（画面の小さなグラフも 1 時間の区切り）、版ごと、発生の例は新しい 20 件（トレースの ID があるものを優先）。
+  保持期間（`RETENTION_DAYS`）を過ぎた時間ごとの回数・版・例と、その間に出ていない種類を 1 時間ごとに消す（1 ノード）。送信の記録は 30 日。
+- 版（`service.version`）: 各サービスは `getImplementationVersion`（jar の manifest）、なければ `APP_VERSION`、なければ `dev` を送る。`dist.sh` の jar には
+  manifest の版がないので、`APP_VERSION` を設定しない限り `dev` になる。空・`dev`・`unknown` は「版が不明」と表示する。
+  版にコミット（7〜40 文字の 16 進。`git describe` の `-g<sha>` も）が含まれていれば、コミットの画面へのリンクを出す。
+- 状態: 未対応（open）・対応済み（resolved）・無視（ignored）。対応済みにしたときに見ていた版を覚え、その後に**それ以外の版**で出たら再発
+  （open に戻し、`regression_count` を足し、通知）。同じ版でまだ出ているだけなら対応済みのまま（直した版が出る前の残り）。版が不明なら、対応済みにした後に出たら再発。
+  無視は回数だけ数え、通知しない。
+- 通知（`error_notify_setting`、管理者）: 通知先（アラートの通知先を使う）、新しい種類・再発・急増のどれを送るか、間隔（分。種類ごとに、前の通知から
+  この間は送らない。新しい種類は必ず送る）、サービスで絞る。急増は直近 1 時間が `ERROR_SPIKE_MIN`（50）回以上で、それまでの 24 時間の 1 時間あたりの
+  `ERROR_SPIKE_FACTOR`（10）倍以上。送信待ち（`error_delivery`）はアラートと同じ送り方（`Notifier`）・再試行。Webhook は `X-Skorimako-Event: error.new|error.regression|error.spike`、
+  本文は `{"event", "error": {id, service, environment, code, exceptionType, title, culprit, version, lastHour}, "message", "url", "at"}`。
+- リンク（`ERROR_REPO_URL`。例 `https://git.example.com/ondeoma/{repo}`）: エラーコードの接頭辞からリポジトリを決め（`SKEA` → skea、`SBL` → sbirds-lib）、
+  `ErrorCode.scala`（`ERROR_CODE_PATH`・`ERROR_CODE_PATHS`）の定義へ。サービス自身のコードは版のコミット、ほかは `ERROR_REPO_BRANCH`（main）。
+  `ERROR_REPO_TOKEN`（spiwakawaka の読み取りのトークン）があればファイルを読んで該当行（`/blob/<ref>/<path>#L<行>`）、なければリポジトリの検索
+  （`/search?q=<コード>&ref=&path=`）へのリンクにする。ログへのリンクは、そのストリームを `body LIKE '[コード]%'` か `exception_type` で絞る。
+- 権限: 種類はストリームに属し、閲覧できるグループで絞られたストリームの種類は、見られない人の一覧・詳細・MCP に出さない。状態の変更はログインした人
+  （write のキー）、通知の設定は管理者。
+
 ## 7. フロントエンドの観測（RUM）
 
 - 管理者がアプリを登録すると、トークン（`rum_…`。ブラウザに見えてよい、取り込みだけに使える値）と、ページに貼る `<script src="…/rum.js" data-token="…" defer>` を発行する。
@@ -173,7 +218,7 @@ skorimako はチームのためのオブザーバビリティ基盤です（ロ�
 - 権限: ログインした人はすべてのストリームを見られ、アラート・ダッシュボードを作れる。ストリームの設定・削除、通知先、RUM のアプリ、ユーザーの管理は管理者だけ。
 - 共通の守り（`Guards`）: 本文の上限（取り込みは `MAX_INGEST_MB`、展開後 256MB、それ以外は 2MB）、Cookie のセッションで状態を変える要求は Origin が別のサイトなら断る、
   OIDC の state はブラウザの Cookie にも入れて照合、セキュリティのヘッダー（iframe の禁止・nosniff・Referrer-Policy・https なら HSTS）。
-- 監査ログ: ログイン・APIキー・ストリーム・アラート・通知先・ダッシュボード・RUM のアプリ・ユーザーの変更。
+- 監査ログ: ログイン・APIキー・ストリーム・アラート・通知先・ダッシュボード・RUM のアプリ・ユーザー・エラーの状態とエラーの通知の設定の変更。
 
 ## 8.1 stui との連携
 
@@ -193,7 +238,7 @@ skorimako はチームのためのオブザーバビリティ基盤です（ロ�
 
 - `POST /mcp`（Streamable HTTP、JSON 応答）。APIキー（Bearer）だけを受け付ける（ingest だけのキーは不可）。
 - ツール: `get_me`・`list_streams`・`get_stream_schema`・`search_logs`・`query_sql`・`query_metrics`・`query_promql`・`search_traces`・`get_trace`・`service_map`・`list_alerts`・
-  `list_alert_events`、そして画面でできるすべてのための `list_api_endpoints`・`call_api`。どのツールも内部で REST API を同じキーで呼ぶ。
+  `list_alert_events`・`list_errors`・`get_error`・`set_error_status`、そして画面でできるすべてのための `list_api_endpoints`・`call_api`。どのツールも内部で REST API を同じキーで呼ぶ。
 
 ## 10. 冗長構成
 

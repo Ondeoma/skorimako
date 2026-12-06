@@ -7,7 +7,7 @@ import skorimako.web.views.*
 import java.util.UUID
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 
-// 画面全体の枠: 左のサイドバー（ホーム・ログ・メトリクス・トレース・フロントエンド・ダッシュボード・アラート・ストリーム）と、ルートごとの画面
+// 画面全体の枠: 左のサイドバー（ホーム・ログ・メトリクス・トレース・サービス・エラー・フロントエンド・ダッシュボード・アラート・ストリーム）と、ルートごとの画面
 case class State(ready: RV[Boolean] = RV(false), menu: RV[Boolean] = RV(false))
 
 def initState() = State()
@@ -20,6 +20,8 @@ val routes: PathPatternRoutes = List(
   ("/traces", _ => TracesView()),
   ("/traces/:id", r => TraceView(traceId = r.pathname.groups("id"))),
   ("/services", _ => ServicesView()),
+  ("/errors", _ => ErrorsView()),
+  ("/errors/:id", r => ErrorView(errorId = UUID.fromString(r.pathname.groups("id")))),
   ("/rum", _ => RumView()),
   ("/dashboards", _ => DashboardsView()),
   ("/dashboards/:id", r => DashboardView(dashboardId = UUID.fromString(r.pathname.groups("id")))),
@@ -53,6 +55,7 @@ val nav: List[(String, String, String)] = List(
   ("/metrics", "📈", "メトリクス"),
   ("/traces", "🧭", "トレース"),
   ("/services", "🔗", "サービス"),
+  ("/errors", "🐞", "エラー"),
   ("/rum", "🖥", "フロントエンド"),
   ("/dashboards", "📊", "ダッシュボード"),
   ("/alerts", "🔔", "アラート"),

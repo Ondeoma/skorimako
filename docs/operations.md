@@ -137,6 +137,13 @@ service:
 | `QUERY_PER_USER` | 2 | 1人の利用者（APIキーを含む）がノードごとに同時に動かせる検索の数。超えた分は順番を待つ（アラートの評価などサーバーの中の処理は対象外） |
 | `QUERY_TIMEOUT_SECONDS` | 60 | 1回の検索の上限 |
 | `CACHE_MAX_GB` | 10 | 検索のキャッシュの上限 |
+| `ERROR_GROUPING` | true | エラーの集約（[design.md](design.md) 6.1） |
+| `ERROR_REPO_URL` | | リポジトリの画面の URL の型（`{repo}` をリポジトリの名前にする。例 `https://git.example.com/ondeoma/{repo}`）。エラーコードの定義・版のコミットへのリンク。未設定ならリンクを出さない |
+| `ERROR_CODE_PATH`・`ERROR_CODE_PATHS` | `modules/core/src/main/scala/{repo}/core/ErrorCode.scala` | ErrorCode.scala のパスの型と、リポジトリごとの例外（`リポジトリ=パス` のカンマ区切り。sbirds-lib は既定で入っている） |
+| `ERROR_CODE_REPOS` | `SBL=sbirds-lib` | エラーコードの接頭辞 → リポジトリ（`接頭辞=リポジトリ` のカンマ区切り。ほかは接頭辞の小文字） |
+| `ERROR_REPO_BRANCH` | main | 版からコミットが分からないときに見るブランチ |
+| `ERROR_REPO_TOKEN` | | リポジトリ（spiwakawaka）の読み取りのトークン。あれば ErrorCode.scala を読んで該当行へのリンクにする |
+| `ERROR_SPIKE_MIN`・`ERROR_SPIKE_FACTOR` | 50・10 | 急増の通知（直近 1 時間がこの回数以上で、それまでの 24 時間の平均のこの倍以上） |
 | `WEBHOOK_DENY_PRIVATE` | false | アラートの通知先にプライベートの IP を許さない |
 | `RATE_LIMIT_AUTH`・`RATE_LIMIT_PUBLIC` | 20・120 | IP ごとの1分あたりの回数の上限。ログインと OAuth の認可の画面（`/auth/…`・`/oauth/authorize`）と、OAuth のトークンの発行・失効（`/oauth/token`・`/oauth/revoke`）。0 で制限しない。ノードごとに数える。観測データの取り込み（`/v1/…`・`/rum/…`・`/api/ingest/…`・remote write）と、ログインした人・APIキーの API は数えない |
 | `TRUSTED_PROXIES` | | リバースプロキシの IP か CIDR（カンマ区切り）。そこから来た要求だけ `X-Forwarded-For` から利用者の IP を読む。リバースプロキシの後ろに置くときは必ず設定する（未設定だと全員がプロキシの IP として数えられ、上限にすぐ達する） |

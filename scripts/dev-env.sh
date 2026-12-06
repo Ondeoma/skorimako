@@ -17,3 +17,5 @@ export SMTP_HOST=localhost SMTP_PORT=1033 SMTP_TLS=none MAIL_FROM=skorimako@exam
 export STUI_URL=http://localhost:5178 STUI_INTERNAL_URL=http://localhost:8098 STUI_CLIENT_ID=skorimako STUI_CLIENT_SECRET=skorimako-dev-secret-0123456789
 #   stui → skorimako: stui のメッセージの skorimako のリンクに名前を出す
 export OAUTH_CLIENTS='[{"id":"stui","secret":"stui-dev-secret-0123456789","redirectUri":"http://localhost:5178/api/integrations/skorimako/callback","name":"stui","scopes":["read"]}]'
+# エラーの集約: エラーコードの定義・版（コミット）へのリンクの先（手元の spiwakawaka の画面）
+export ERROR_REPO_URL=${ERROR_REPO_URL:-'http://localhost:5205/ondeoma/{repo}'}

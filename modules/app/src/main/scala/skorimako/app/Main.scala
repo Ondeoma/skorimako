@@ -36,7 +36,8 @@ final case class AppConfig(port: Int,
                            duck: DuckConfig,
                            maintenance: MaintenanceConfig,
                            nodeUrl: Option[String],
-                           selfMonitor: Boolean)
+                           selfMonitor: Boolean,
+                           errors: ErrorConfig)
 
 object Main extends IOApp.Simple {
 
@@ -68,7 +69,6 @@ object Main extends IOApp.Simple {
         engine <- Resource.eval(QueryEngine.create(streams, objects, cfg.duck, cfg.query, acl, stats))
         // 止めるときは、たまっている行を書き出してから
         ingester <- Resource.make(Ingester.create(cfg.ingest, cfg.duck, streams, objects, stats))(_.shutdown)
-        ingest = new IngestService(ingester, transform)
         peers = new PeerRoutes(ingester, streams, http, cfg.nodeId, cfg.nodeUrl, cfg.api.internalSecret)
         _ <- Resource.eval(engine.setLive(peers.live))
         _ <- peers.heartbeat
@@ -102,6 +102,12 @@ object Main extends IOApp.Simple {
           push,
           cfg.smtp.map(new sbirds.mail.SmtpMailer(_))
         )
+        // エラーの集約: 取り込んだ行を待ち行列に入れ、裏で種類ごとにまとめる
+        errorStore = new ErrorStore(xa)
+        errorSvc <-
+          Resource.eval(ErrorService.create(errorStore, alertSvc.notifier, cfg.errors, cfg.api.publicUrl, stats))
+        errorLinks <- Resource.eval(ErrorLinks.create(cfg.errors, http))
+        ingest = new IngestService(ingester, transform, errorSvc.offer)
         selfMon = new SelfMonitor(ingest, stats, apps, streams, lock, cfg.nodeId)
         _ <- Resource.eval(startupNotes(cfg))
         _ <- Resource.eval(IO.whenA(cfg.selfMonitor)(selfMon.ensureDashboard.handleErrorWith(e =>
@@ -111,11 +117,14 @@ object Main extends IOApp.Simple {
           ingester.loop,
           alertSvc.loop,
           alertSvc.deliveryLoop,
+          errorSvc.loop,
+          errorSvc.deliveryLoop,
           maint.compactLoop,
           maint.retentionLoop,
           maint.purgeLoop,
           maint.cacheLoop,
           purgeLoop(users, alerts, lock),
+          errorPurgeLoop(errorStore, lock, cfg.api.retentionDays),
           transform.loop
         ) ++ Option.when(cfg.selfMonitor)(selfMon.loop).toList
         _ <- loops.traverse_(_.background)
@@ -131,6 +140,7 @@ object Main extends IOApp.Simple {
             new PromRoutes(ingest, engine, streams, sess, cfg.api).routes <+>
             new DataRoutes(streams, alerts, engine, ingester, transform, objects, users, sess, cfg.api).routes <+>
             new AlertRoutes(alerts, alertSvc, users, box, sess, acl).routes <+>
+            new ErrorRoutes(errorStore, errorSvc, errorLinks, users, alerts, sess, acl).routes <+>
             new AppRoutes(apps, streams, users, sess).routes <+>
             new OAuthRoutes(new sbirds.oauth.OAuthKeyStore(xa, revokeOnReuse = true), users, sess, cfg.api).routes <+>
             stuiCli.routes(sess, users) <+>
@@ -183,6 +193,14 @@ object Main extends IOApp.Simple {
       IO.realTimeInstant.flatMap(users.purgeExpired) *> users.purgeAudit(730).void *> alerts.purgeEvents(180).void *>
         alerts.purgeDeliveries(30).void
     ))
+
+  /** 保持期間（RETENTION_DAYS）を過ぎたエラーの集約を消す（1ノードだけ）。 */
+  private def errorPurgeLoop(store: ErrorStore, lock: JobLock, days: Int): IO[Unit] =
+    Periodic.run(
+      15.minutes,
+      1.hour,
+      ErrorCode.ErrorPurgeFailed
+    )(lock.exclusive("error-purge", 50.minutes)(store.purge(days).void))
 
   /** ビルド済みの画面の配信。存在しないパスは index.html（SPA）。/rum.js はほかのサイトから読み込まれる。 */
   private def spa(dir: String, names: Request[IO] => IO[Map[String, String]]): HttpRoutes[IO] =

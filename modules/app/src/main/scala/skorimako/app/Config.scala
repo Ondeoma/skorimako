@@ -16,6 +16,27 @@ import scala.concurrent.duration.*
 /** 設定は環境変数から読む。 */
 object Config {
 
+  /** エラーの集約（ERROR_*）。リポジトリ（spiwakawaka）の URL があれば、エラーコードの定義・コミットへのリンクを出す。 */
+  private def errorConfig: ErrorConfig = {
+    val d = ErrorConfig()
+    def pairs(k: String): Map[String, String] =
+      opt(k).toList.flatMap(_.split(',').toList).flatMap(_.split('=').toList match {
+        case List(a, b) if a.trim.nonEmpty && b.trim.nonEmpty => Some(a.trim -> b.trim)
+        case _ => None
+      }).toMap
+    ErrorConfig(
+      enabled = !opt("ERROR_GROUPING").contains("false"),
+      repoUrl = opt("ERROR_REPO_URL").map(_.stripSuffix("/")),
+      codePath = opt("ERROR_CODE_PATH").getOrElse(d.codePath),
+      codeRepos = d.codeRepos ++ pairs("ERROR_CODE_REPOS"),
+      codePaths = d.codePaths ++ pairs("ERROR_CODE_PATHS"),
+      defaultRef = opt("ERROR_REPO_BRANCH").getOrElse(d.defaultRef),
+      repoToken = opt("ERROR_REPO_TOKEN"),
+      spikeMin = int("ERROR_SPIKE_MIN").filter(_ > 0).getOrElse(d.spikeMin),
+      spikeFactor = opt("ERROR_SPIKE_FACTOR").flatMap(_.toDoubleOption).filter(_ >= 1).getOrElse(d.spikeFactor)
+    )
+  }
+
   def load: IO[AppConfig] = IO.fromEither(
     (for {
       dbUrl <- required("DATABASE_URL")
@@ -131,7 +152,8 @@ object Config {
         maintenance =
           MaintenanceConfig(retention, compactParallel = int("COMPACT_PARALLEL").filter(_ > 0).getOrElse(3)),
         nodeUrl = opt("NODE_URL").map(_.stripSuffix("/")),
-        selfMonitor = !opt("SELF_MONITOR").contains("false")
+        selfMonitor = !opt("SELF_MONITOR").contains("false"),
+        errors = errorConfig
       )
     }).left.map(new IllegalArgumentException(_))
   )
