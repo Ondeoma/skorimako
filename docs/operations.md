@@ -119,6 +119,7 @@ service:
 | `DATA_DIR` | `./data` | ノードの手元のディレクトリ（WAL・キャッシュ・一時ファイル） |
 | `NODE_ID` | ホスト名＋乱数 | ノードの名前（ログ・S3 のキー・ジョブのリース） |
 | `NODE_URL` | | ほかのノードからこのノードを呼ぶ URL（書き出す前の行をノードをまたいで検索に出す。1台なら不要） |
+| `BIND_HOST` | `0.0.0.0`（`DEV_LOGIN` のときは `127.0.0.1`） | HTTP の待ち受けるアドレス（OTLP/gRPC は変えない） |
 | `GRPC_PORT` | 4317 | OTLP/gRPC（0 で止める） |
 | `STUI_URL`・`STUI_CLIENT_ID`・`STUI_CLIENT_SECRET`・`STUI_INTERNAL_URL` | | stui の DM・チャンネルへの通知（[integrations.md](integrations.md)） |
 | `SMTP_HOST`・`SMTP_PORT`・`SMTP_USER`・`SMTP_PASSWORD`・`SMTP_TLS`・`MAIL_FROM` | | アラートのメールの通知（未設定ならメールでは送らない。`SMTP_TLS` は starttls（既定）・ssl・none、`MAIL_FROM` の既定は `skorimako@<SMTP_HOST>`） |

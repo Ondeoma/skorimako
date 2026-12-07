@@ -21,6 +21,7 @@ import java.nio.file.Paths
 import scala.concurrent.duration.*
 
 final case class AppConfig(port: Int,
+                           bindHost: com.comcast.ip4s.Host,
                            db: DbConfig,
                            oidc: Option[OidcConfig],
                            api: ApiConfig,
@@ -150,7 +151,7 @@ object Main extends IOApp.Simple {
         app = rest <+> new McpRoutes(rest, sess, cfg.api.publicUrl).routes
         all = cfg.staticDir.fold(app)(d => app <+> spa(d, sess.appNames))
         _ <- EmberServerBuilder.default[IO]
-          .withHost(ipv4"0.0.0.0")
+          .withHost(cfg.bindHost)
           .withPort(Port.fromInt(cfg.port).getOrElse(port"8080"))
           .withShutdownTimeout(5.seconds)
           .withMaxHeaderSize(64 * 1024)
