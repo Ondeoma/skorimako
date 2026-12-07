@@ -41,7 +41,9 @@ services:
       etcd --name etcd --data-dir /etcd-data
       --listen-client-urls http://0.0.0.0:2379 --advertise-client-urls http://etcd:2379
       --listen-peer-urls http://0.0.0.0:2380 --initial-advertise-peer-urls http://etcd:2380
-      --initial-cluster etcd=http://etcd:2380 --enable-v2=false
+      --initial-cluster etcd=http://etcd:2380 --enable-v2=false --unsafe-no-fsync
+    # 試験用. ディスクへの書き込みが遅いと Patroni が etcd に届かずプライマリを降ろしてしまうので、メモリに置き fsync しない
+    tmpfs: [/etcd-data]
   pg1:
     <<: *pg
     hostname: pg1

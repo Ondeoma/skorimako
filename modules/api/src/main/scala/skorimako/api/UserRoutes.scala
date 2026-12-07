@@ -47,11 +47,16 @@ final class UserRoutes(users: UserStore, val sessions: SessionAuth) extends Rout
   private def getMeKeys(req: Request[IO]): IO[Response[IO]] =
     sessionOnly(req)(s => users.keys(s.user.id).flatMap(Ok(_)))
 
+  /**
+   * API キーを作る. ふつうは画面（Cookie のセッション）からだけ作れる.
+   * 例外として、管理者の admin スコープのキーからは、取り込みだけ（ingest）のキーを作れる（構築の道具が各サービスの送り先を登録するため）.
+   */
   private def postMeKeys(req: Request[IO]): IO[Response[IO]] =
-    sessionOnly(req)(s =>
+    authed(req)(s =>
       body[CreateKeyReq](req) { r =>
         val scopes = r.scopes.map(_.trim.toLowerCase).distinct.filter(KeyScope.all.contains)
-        if r.name.trim.isEmpty then err(ErrorCode.NameRequired)
+        if !s.isSession && !(s.canAdmin && scopes == List(KeyScope.Ingest)) then err(ErrorCode.ApiKeyIngestOnlyByToken)
+        else if r.name.trim.isEmpty then err(ErrorCode.NameRequired)
         else if scopes.isEmpty then err(ErrorCode.ApiKeyScopeRequired)
         else if scopes.contains(KeyScope.Admin) && !s.isAdmin then err(ErrorCode.ApiKeyAdminScopeAdminOnly)
         else {

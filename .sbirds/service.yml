@@ -1,0 +1,10 @@
+# sbirds-deploy が読む、組み合わせのための宣言（書き方は sbirds-deploy の README）
+needs: [postgres, s3]
+ha: true                # 複数台で動かせる（scripts/ha-up.sh で確かめている）
+wants: [smtp]
+links:                  # 連携して使う相手（相手も入れたときだけ張る）
+  stui: {scopes: [read, write]}
+secrets:                # サービス固有の秘密の値と、その作り方（token・base64-32・input・optional）
+  ERROR_REPO_TOKEN: optional
+dirs:                   # 書き込むディレクトリ（state: /var/lib/<サービス>/…・cache: /var/cache/<サービス>/…）
+  DATA_DIR: state

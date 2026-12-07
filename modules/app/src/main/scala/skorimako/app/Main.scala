@@ -47,7 +47,7 @@ object Main extends IOApp.Simple {
     for {
       _ <- IO(java.security.Security.setProperty("networkaddress.cache.ttl", "30"))
       cfg <- Config.load
-      n <- migrateWithRetry(cfg)
+      n <- Database.migrateWithRetry(cfg.db)
       _ <- sbirds.observe.Log.println(s"[skorimako] database migrated ($n migration(s) applied); node ${cfg.nodeId}")
       _ <- (for {
         // skorimako は観測の受け口なので、SQL ごとのトレースは残さない
@@ -162,15 +162,6 @@ object Main extends IOApp.Simple {
         _ <- Resource.eval(sbirds.observe.Log.println(s"[skorimako] listening on :${cfg.port} (${cfg.api.publicUrl})"))
       } yield ()).useForever
     } yield ()
-
-  /** DB（Patroni のプライマリ）が使えるまで待ってからマイグレーションする。複数ノード同時起動でも Flyway のロックで1回だけ適用される。 */
-  private def migrateWithRetry(cfg: AppConfig, attempt: Int = 1): IO[Int] =
-    Database.migrate(cfg.db).handleErrorWith { e =>
-      if attempt >= 60 then IO.raiseError(e)
-      else
-        sbirds.observe.Log.println(s"[skorimako] database not ready (${e.getMessage.take(120)}); retry $attempt/60") *>
-          IO.sleep(2.seconds) *> migrateWithRetry(cfg, attempt + 1)
-    }
 
   private def objectStore(cfg: AppConfig): Resource[IO, ObjectStore] = cfg.s3 match {
     case Some(c) => S3ObjectStore.resource(c).evalTap(_.ensureBucket).widen[ObjectStore]
