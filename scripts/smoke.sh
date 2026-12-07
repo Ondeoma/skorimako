@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # 開発用の動作確認: 開発用のログイン → APIキーの発行 → OTLP/JSON でログ・トレース・メトリクスを送る → 書き出しを待って検索する。
-# 使い方: scripts/dev-restart.sh で起動してから scripts/smoke.sh（BASE で送り先を変えられる）
+# 使い方: scripts/dev-restart.sh で起動してから scripts/smoke.sh（送り先は引数の URL か BASE で変えられる）
 set -euo pipefail
-BASE=${BASE:-http://localhost:8101}
+BASE=${1:-${BASE:-http://localhost:8101}}
 JAR=$(mktemp)
 trap 'rm -f "$JAR"' EXIT
 j() { curl -sS -b "$JAR" -c "$JAR" -H 'Content-Type: application/json' "$@"; }
