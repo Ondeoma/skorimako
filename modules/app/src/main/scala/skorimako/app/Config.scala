@@ -44,7 +44,7 @@ object Config {
       dbPass <- required("DATABASE_PASSWORD")
       pub <- required("PUBLIC_URL")
       devLogin <- devLogin(pub)
-      // 待ち受けるアドレス（BIND_HOST. 既定 0.0.0.0. 開発用のログインのときは 127.0.0.1）
+      // 待ち受けるアドレス（HTTP と OTLP/gRPC. BIND_HOST. 既定 0.0.0.0. 開発用のログインのときは 127.0.0.1）
       bind <- bindHost(devLogin)
       oidc <- (opt("OIDC_ISSUER"), opt("OIDC_CLIENT_ID"), opt("OIDC_CLIENT_SECRET")) match {
         case (Some(_), Some(_), Some(_)) if devLogin =>

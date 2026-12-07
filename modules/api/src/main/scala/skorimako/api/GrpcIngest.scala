@@ -45,7 +45,11 @@ object GrpcIngest {
     }
   }
 
-  def resource(port: Int, ingest: IngestService, sessions: SessionAuth, maxBytes: Int): Resource[IO, Unit] =
+  def resource(host: String,
+               port: Int,
+               ingest: IngestService,
+               sessions: SessionAuth,
+               maxBytes: Int): Resource[IO, Unit] =
     Dispatcher.parallel[IO].flatMap { d =>
       /** 認証してから取り込み、gRPC の状態で応える。 */
       def handle[Res](streamType: String,
@@ -99,13 +103,13 @@ object GrpcIngest {
       }
 
       Resource.make(IO.blocking {
-        NettyServerBuilder.forPort(port)
+        NettyServerBuilder.forAddress(new java.net.InetSocketAddress(host, port))
           .maxInboundMessageSize(maxBytes)
           .addService(ServerInterceptors.intercept(logs, Capture))
           .addService(ServerInterceptors.intercept(traces, Capture))
           .addService(ServerInterceptors.intercept(metrics, Capture))
           .build().start()
       })(s => IO.blocking { s.shutdown(); s.awaitTermination(5, TimeUnit.SECONDS) }.void)
-        .evalMap(_ => sbirds.observe.Log.println(s"[skorimako] OTLP/gRPC listening on :$port"))
+        .evalMap(_ => sbirds.observe.Log.println(s"[skorimako] OTLP/gRPC listening on $host:$port"))
     }
 }

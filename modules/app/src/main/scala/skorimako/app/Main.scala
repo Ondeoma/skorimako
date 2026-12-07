@@ -131,7 +131,7 @@ object Main extends IOApp.Simple {
         _ <- loops.traverse_(_.background)
         ingestRoutes = new IngestRoutes(ingest, apps, sess, cfg.api)
         _ <- if cfg.api.grpcPort > 0 then
-          GrpcIngest.resource(cfg.api.grpcPort, ingest, sess, cfg.api.maxIngestBytes.toInt)
+          GrpcIngest.resource(cfg.bindHost.toString, cfg.api.grpcPort, ingest, sess, cfg.api.maxIngestBytes.toInt)
         else Resource.unit[IO]
         rest =
           Health.routes(Database.isPrimary(xa), s"ok ${cfg.nodeId}", errorDetail = true) <+>
