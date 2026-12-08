@@ -1,6 +1,6 @@
 package skorimako.engine
 
-import io.circe.Json
+import io.circe.{Json, Printer}
 import skorimako.core.*
 import skorimako.core.SqlText.{ident, lit}
 import skorimako.shared.*
@@ -55,7 +55,7 @@ object Duck {
       val w = Files.newBufferedWriter(tmp, StandardCharsets.UTF_8)
       try rows.foreach { r =>
           val fs = r.fields.iterator.flatMap((k, v) => types.get(k).flatMap(v.coerce).map(x => k -> x.toJson)).toList
-          w.write(Json.fromFields((Columns.Timestamp -> Json.fromLong(r.ts)) :: fs).noSpaces)
+          Printer.noSpaces.unsafePrintToAppendable(Json.fromFields((Columns.Timestamp -> Json.fromLong(r.ts)) :: fs), w)
           w.write('\n')
         }
       finally w.close()

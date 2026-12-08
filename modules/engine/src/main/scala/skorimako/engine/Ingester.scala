@@ -3,7 +3,7 @@ package skorimako.engine
 import cats.effect.*
 import cats.effect.std.Mutex
 import cats.syntax.all.*
-import io.circe.Json
+import io.circe.{Json, Printer}
 import skorimako.core.*
 import skorimako.db.*
 import skorimako.shared.*
@@ -76,7 +76,8 @@ final class Ingester private (cfg: IngestConfig,
       ),
       "r" -> Json.fromValues(rows.map(_.toJson))
     )
-    writer.write(j.noSpaces)
+    // 1 回分の全部の行を 1 本の文字列にすると、組み立ての途中で大きな配列を作り直して GC（humongous）を呼ぶので、直接書く
+    Printer.noSpaces.unsafePrintToAppendable(j, writer)
     writer.write('\n')
   }
 
