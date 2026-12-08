@@ -11,6 +11,8 @@ import skorimako.db.*
 import skorimako.engine.*
 import skorimako.shared.*
 
+import fs2.Chunk
+
 import java.io.ByteArrayInputStream
 import java.util.zip.{GZIPInputStream, InflaterInputStream}
 
@@ -24,6 +26,37 @@ object IngestRoutes {
   def otlpOk(json: Boolean): IO[Response[IO]] =
     if json then IO.pure(Response[IO](Status.Ok).withEntity(Json.obj()))
     else IO.pure(Response[IO](Status.Ok).withContentType(`Content-Type`(Protobuf)))
+
+  /**
+   * gzip・deflate の本文を展開する（展開後が max を超えたら Left）.
+   * 展開先の配列は、gzip なら末尾の ISIZE（展開後の大きさ）でちょうどの大きさに取り、作り直しと最後の複製をしない。
+   * ISIZE は 4GiB で一周し、複数のメンバーをつないだ gzip では合わないので、あくまで目安として足りなければ広げる.
+   */
+  def inflate(raw: Array[Byte], gzip: Boolean, max: Long): Either[String, Array[Byte]] =
+    try {
+      val in = if gzip then new GZIPInputStream(new ByteArrayInputStream(raw), 65536)
+      else new InflaterInputStream(new ByteArrayInputStream(raw), new java.util.zip.Inflater(), 65536)
+      val hint =
+        if gzip && raw.length >= 4 then
+          (raw(raw.length - 4) & 0xff) | (raw(raw.length - 3) & 0xff) << 8 | (raw(raw.length - 2) & 0xff) << 16 |
+            (raw(raw.length - 1) & 0xff).toLong << 24
+        else raw.length.toLong * 4
+      val cap = math.min(max, Int.MaxValue - 8L)
+      var out = new Array[Byte](math.max(1, math.min(hint, cap)).toInt)
+      var total = 0
+      var n = 0
+      var tooLarge = false
+      while {
+        if total == out.length then {
+          if total >= cap then tooLarge = in.read() >= 0
+          else out = java.util.Arrays.copyOf(out, math.min(cap, total.toLong * 2).toInt)
+        }
+        !tooLarge && { n = in.read(out, total, out.length - total); n > 0 }
+      } do total += n
+      in.close()
+      if tooLarge then Left("展開した本文が大きすぎます")
+      else Right(if total == out.length then out else java.util.Arrays.copyOf(out, total))
+    } catch { case _: java.io.IOException => Left("圧縮された本文を展開できません") }
 }
 
 final class IngestRoutes(ingest: IngestService, apps: AppStore, val sessions: SessionAuth, cfg: ApiConfig)
@@ -106,22 +139,12 @@ final class IngestRoutes(ingest: IngestService, apps: AppStore, val sessions: Se
 
   /** 本文（gzip・deflate なら展開する。展開後の大きさにも上限）。 */
   def bytes(req: Request[IO]): IO[Either[String, Array[Byte]]] =
-    req.body.compile.to(Array).flatMap { raw =>
+    // Array への collect は配列を倍々に作り直すので、Chunk に集めてから 1 回だけ配列にする（大きな配列の確保を減らし、GC を軽くする）
+    req.body.compile.to(Chunk).map(_.toArray).flatMap { raw =>
       val enc = req.headers.get(CIString("Content-Encoding")).map(_.head.value.trim.toLowerCase).getOrElse("")
       if enc.isEmpty || enc == "identity" then IO.pure(Right(raw))
       else if enc != "gzip" && enc != "deflate" then IO.pure(Left(s"Content-Encoding $enc には対応していません（gzip・deflate）"))
-      else
-        IO.blocking {
-          val in = if enc == "gzip" then new GZIPInputStream(new ByteArrayInputStream(raw))
-          else new InflaterInputStream(new ByteArrayInputStream(raw))
-          val out = new java.io.ByteArrayOutputStream()
-          val buf = new Array[Byte](65536)
-          var n = 0; var total = 0L
-          while { n = in.read(buf); n > 0 && total <= cfg.maxInflatedBytes } do {
-            out.write(buf, 0, n); total += n
-          }
-          if total > cfg.maxInflatedBytes then Left("展開した本文が大きすぎます") else Right(out.toByteArray)
-        }.handleError(_ => Left("圧縮された本文を展開できません"))
+      else IO.blocking(IngestRoutes.inflate(raw, enc == "gzip", cfg.maxInflatedBytes))
     }
 
   private def isJson(req: Request[IO]): Boolean =
