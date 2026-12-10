@@ -12,13 +12,32 @@ object PromQL {
     case Eq, Ne, Re, Nre
   }
 
+  /** 正規表現のマッチャーの長さの上限（文字）。 */
+  val MaxRegexLength = 1000
+
+  /** 1 つの値の照合で、正規表現が文字を読める回数の上限（後戻りの多い式で CPU を占有させない）。 */
+  val MaxRegexSteps = 1000000L
+
+  /** 文字を読んだ回数を数え、上限を超えたら QueryError で止める文字列（java.util.regex は割り込めないため）。 */
+  private final class Bounded(s: String, var left: Long) extends CharSequence {
+    def length: Int = s.length
+    def charAt(i: Int): Char = {
+      left -= 1
+      if left < 0 then throw QueryError("正規表現の照合が重すぎます。式を簡単にしてください")
+      s.charAt(i)
+    }
+    def subSequence(a: Int, b: Int): CharSequence = new Bounded(s.substring(a, b), left)
+    override def toString: String = s
+  }
+
   final case class Matcher(label: String, op: MatchOp, value: String) {
-    private lazy val re = value.r
+    private lazy val re = java.util.regex.Pattern.compile(value)
+    private def full(v: String): Boolean = re.matcher(new Bounded(v, MaxRegexSteps)).matches()
     def matches(v: String): Boolean = op match {
       case MatchOp.Eq => v == value
       case MatchOp.Ne => v != value
-      case MatchOp.Re => re.matches(v)
-      case MatchOp.Nre => !re.matches(v)
+      case MatchOp.Re => full(v)
+      case MatchOp.Nre => !full(v)
     }
   }
 
@@ -346,6 +365,12 @@ object PromQL {
         }
         val v =
           next() match { case Tok.Str(s) => s; case _ => throw new IllegalArgumentException("ラベルの値（\"…\"）がありません") }
+        if op == MatchOp.Re || op == MatchOp.Nre then {
+          if v.length > MaxRegexLength then throw new IllegalArgumentException(s"正規表現が長すぎます（$MaxRegexLength 文字まで）")
+          scala.util.Try(java.util.regex.Pattern.compile(v)).failed.foreach(_ =>
+            throw new IllegalArgumentException(s"正規表現 $v が正しくありません")
+          )
+        }
         ms += Matcher(l, op, v)
         if isOp(",") then p += 1
       }

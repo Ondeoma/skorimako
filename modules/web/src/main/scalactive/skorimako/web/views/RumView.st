@@ -41,7 +41,6 @@ def current(s: State): Option[RumAppDto] = s.apps.v.find(_.id.toString == s.app.
 
 def pick(s: State, v: String): Unit = { s.app := v; Prefs.set("rum.app", v); load(s) }
 
-def lit(v: String): String = "'" + v.replace("'", "''") + "'"
 
 def q(s: State, sql: String): Future[QueryResultDto] = {
   val (start, end) = Store.range.v.micros
@@ -50,7 +49,7 @@ def q(s: State, sql: String): Future[QueryResultDto] = {
 
 def load(s: State): Unit = current(s).foreach { a =>
   val from = "\"" + a.stream + "\""
-  val w = s"app = ${lit(a.name)}"
+  val w = s"app = ${SqlLiteral(a.name)}"
   val (start, end) = Store.range.v.micros
   val step = math.max(60000000L, (end - start) / 60)
   s.error := ""

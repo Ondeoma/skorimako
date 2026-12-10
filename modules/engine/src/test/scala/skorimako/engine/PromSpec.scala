@@ -74,6 +74,26 @@ class PromSpec extends munit.FunSuite {
       case other => fail(other.toString)
     }
   }
+
+  test("データを読まない式でも、サブクエリの点・評価の手間・締め切りで止まる") {
+    def err(q: String, limits: Prom.Limits = Prom.Limits()): String =
+      scala.util.Try(Prom.instant(parse(q), data(q), end, limits)).failed.map(_.getMessage).getOrElse("")
+    assert(err("vector(1)[10y:1ms]").contains("サブクエリの点が多すぎます"))
+    assert(err("max_over_time(vector(1)[1d:10s])", Prom.Limits(maxSteps = 1000)).contains("手間が多すぎます"))
+    assert(err(
+      "max_over_time(vector(1)[1d:10s])",
+      Prom.Limits(deadline = System.nanoTime() - 1)
+    ).contains("時間内に終わりませんでした"))
+    assert(scala.util.Try(Prom.instant(parse("max_over_time(vector(1)[1h:1m])"), Map.empty, end)).isSuccess)
+  }
+
+  test("正規表現: 長すぎる式は断り、重い照合は途中で止める") {
+    assert(PromQL.parse(s"""x{a=~"${"a" * (PromQL.MaxRegexLength + 1)}"}""").isLeft)
+    assert(PromQL.parse("""x{a=~"("}""").isLeft)
+    val heavy = PromQL.Matcher("a", PromQL.MatchOp.Re, "(.*a){12}b")
+    assert(scala.util.Try(heavy.matches("a" * 25)).failed.toOption.exists(_.isInstanceOf[QueryError]))
+    assert(PromQL.Matcher("a", PromQL.MatchOp.Re, "ab+").matches("abbb"))
+  }
 }
 
 class TransformSpec extends munit.FunSuite {

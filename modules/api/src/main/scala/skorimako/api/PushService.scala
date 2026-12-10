@@ -11,12 +11,11 @@ import sbirds.push.{PushMessage, PushStore, Subscription, VapidKeys, WebPush}
 import java.util.UUID
 import scala.concurrent.duration.*
 
-// 購読の保存・暗号化・VAPID は sbirds-lib（sbirds.push）. 送る処理だけ skorimako に残す:
-// lib の PushService は送った数を OpenTelemetry のメトリクスで数えるが、skorimako は自分に OTLP で送らない（自己監視の Stats で数える）.
 /**
- * プッシュ通知を送る. VAPID の subject は `VAPID_SUBJECT`（`mailto:` か `https:`. 省略すると公開 URL）.
- * 送れなかった購読（404・410）は消す. 失敗しても呼び出し元の処理は止めない.
- * sent は送った結果（ok・gone・error）ごとに呼ぶ（自己監視の数. skorimako は自分に OTLP で送らないので、呼び出し元の Stats で数える）.
+ * プッシュ通知を送る（購読の保存・暗号化・VAPID は sbirds-lib の sbirds.push. 送る処理だけここに置く）.
+ * VAPID の subject は `VAPID_SUBJECT`（`mailto:` か `https:`. 省略すると公開 URL）. 送れなかった購読（404・410）は消す.
+ * 失敗しても呼び出し元の処理は止めない. sent は送った結果（ok・gone・error）ごとに呼ぶ
+ * （lib の PushService は送った数を OpenTelemetry で数えるが、skorimako は自分に OTLP で送らないので、呼び出し元の Stats で数える）.
  */
 final class PushService(store: PushStore,
                         http: Client[IO],

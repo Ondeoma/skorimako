@@ -57,15 +57,11 @@ final class LinkRoutes(streams: StreamStore,
         u.path.segments.map(_.decoded()).toList match {
           case "traces" :: id :: Nil =>
             streams.findTrace(id.toLowerCase).flatMap(_.headOption.traverse {
-              (sid, mi, ma) =>
+              (sid, _, _) =>
                 streams.byId(sid).flatMap(_.traverse(st => acl.visible(s.viewer, StreamType.Traces, st.name))).flatMap {
                   case Some(true) =>
-                    streams.searchTraces(
-                      TraceSearchReq(mi, mi, None, None, None, None, None, Some(1000)),
-                      List(sid -> ""),
-                      1000
-                    ).map(
-                      _.find(_.traceId == id.toLowerCase).map(t =>
+                    streams.traceSummary(sid, id.toLowerCase).map(
+                      _.map(t =>
                         LinkInfoDto(
                           url,
                           "trace",

@@ -8,11 +8,10 @@ import io.circe.syntax.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
-import org.http4s.headers.{Authorization, Location}
+import org.http4s.headers.Authorization
 import sbirds.auth.Crypto
 import skorimako.auth.SecretBox
 import skorimako.core.*
-import skorimako.db.*
 import skorimako.shared.*
 
 import java.time.Instant
@@ -118,123 +117,73 @@ final class StuiClient(cfg: Option[LinkService],
 
   private def basic(c: LinkService): Authorization = Authorization(BasicCredentials(c.clientId, c.clientSecret))
 
-  private def found(to: String): IO[Response[IO]] =
-    IO.pure(Response[IO](Status.Found).putHeaders(Location(Uri.unsafeFromString(to))))
-
-  def routes(auth: SessionAuth, users: UserStore): HttpRoutes[IO] = {
-    object R extends RouteSupport {
-
-      val r: HttpRoutes[IO] = HttpRoutes.of[IO] {
-        case req @ GET -> Root / "api" / "integrations" => getIntegrations(req)
-        case req @ GET -> Root / "api" / "integrations" / "stui" / "connect" => getIntegrationsStuiConnect(req)
-        case req @ GET -> Root / "api" / "integrations" / "stui" / "channels" => getIntegrationsStuiChannels(req)
-        case req @ GET -> Root / "api" / "integrations" / "stui" / "callback" => getIntegrationsStuiCallback(req)
-        case req @ DELETE -> Root / "api" / "integrations" / "stui" / "connection" =>
-          deleteIntegrationsStuiConnection(req)
-      }
-
-      private def getIntegrations(req: Request[IO]): IO[Response[IO]] =
-        authed(req)(s =>
-          cfg match {
-            case None => Ok(List.empty[IntegrationDto])
-            case Some(c) =>
-              // 名前は sruru に登録した表示名（なければサービスの名前）
-              (connected(s.user.id), auth.appNames(req)).flatMapN((on, names) =>
-                Ok(List(IntegrationDto(Provider, names.getOrElse(Provider, Provider), c.url, on)))
-              )
-          }
-        )
-
-      /** 本人が投稿先に選べる stui のチャンネル（通知先の stui_channel を作るとき）。 */
-      private def getIntegrationsStuiChannels(req: Request[IO]): IO[Response[IO]] =
-        sessionOnly(req)(s => channels(s.user.id).flatMap(_.fold(err(_), Ok(_))))
-
-      private def getIntegrationsStuiConnect(req: Request[IO]): IO[Response[IO]] =
-        sessionOnly(req)(s =>
-          cfg match {
-            case None => err(ErrorCode.StuiNotConfigured)
-            case Some(c) =>
-              val state = Crypto.randomToken(); val verifier = Crypto.randomToken(48)
-              val back = sbirds.shared.SafePath.orElse(param(req, "returnTo"), "/settings")
-              tokens.saveState(state, s.user.id, Provider, verifier, back, Instant.now().plusSeconds(600)) *>
-                found(Uri.unsafeFromString(c.url + "/oauth/authorize").withQueryParams(Map(
-                  "response_type" -> "code",
-                  "client_id" -> c.clientId,
-                  "redirect_uri" -> redirectUri,
-                  "scope" -> "read write",
-                  "state" -> state,
-                  "code_challenge" -> Crypto.pkceChallenge(verifier),
-                  "code_challenge_method" -> "S256"
-                )).renderString)
-          }
-        )
-
-      private def getIntegrationsStuiCallback(req: Request[IO]): IO[Response[IO]] =
-        (cfg, param(req, "state")) match {
-          case (Some(c), Some(state)) =>
-            tokens.takeState(state, Provider).flatMap {
-              case None => found("/settings?integration=stui&result=expired")
-              case Some((userId, verifier, back)) =>
-                // 連携を始めた本人のブラウザーに戻ってきたときだけ受け取る
-                // （他人に state を踏ませて、その人の stui のトークンを自分に結び付けるのを防ぐ）
-                auth.fromRequest(req).map(_.exists(s => s.isSession && s.user.id == userId)).flatMap {
-                  case false => found("/settings?integration=stui&result=expired")
-                  case true => exchange(c, param(req, "code"), userId, verifier, back)
-                }
-            }
-          case _ => err(ErrorCode.StuiStateMissing)
-        }
-
-      private def exchange(c: LinkService,
-                           code: Option[String],
-                           userId: UUID,
-                           verifier: String,
-                           back: String): IO[Response[IO]] =
-        code match {
-          case None => found(s"$back?integration=stui&result=denied")
-          case Some(code) =>
-            val form = UrlForm(
-              "grant_type" -> "authorization_code",
-              "code" -> code,
-              "redirect_uri" -> redirectUri,
-              "code_verifier" -> verifier
-            )
-            val tr = Request[IO](
-              Method.POST,
-              Uri.unsafeFromString(c.apiUrl + "/oauth/token")
-            ).withEntity(form).putHeaders(basic(c))
-            http.expect[Json](tr).timeout(15.seconds).attempt.flatMap {
-              case Right(j) =>
-                j.hcursor.get[String]("access_token").toOption match {
-                  case Some(t) =>
-                    tokens.saveToken(userId, Provider, box.encrypt(t)) *>
-                      users.audit(Some(userId), "web", "integration.connect", Some(Provider), Json.obj()) *>
-                      found(s"$back?integration=stui&result=connected")
-                  case None => found(s"$back?integration=stui&result=error")
-                }
-              case Left(_) => found(s"$back?integration=stui&result=error")
-            }
-        }
-
-      private def deleteIntegrationsStuiConnection(req: Request[IO]): IO[Response[IO]] =
-        sessionOnly(req)(s =>
-          cfg match {
-            case None => NoContent()
-            case Some(c) =>
-              token(s.user.id).flatMap(_.traverse_ { t =>
-                http.run(Request[IO](
-                  Method.POST,
-                  Uri.unsafeFromString(c.apiUrl + "/oauth/revoke")
-                ).withEntity(UrlForm("token" -> t)).putHeaders(basic(c)))
-                  .use(_ => IO.unit).timeout(10.seconds).handleError(_ => ())
-              }) *> tokens.deleteToken(s.user.id, Provider) *>
-                users.audit(Some(s.user.id), "web", "integration.disconnect", Some(Provider), Json.obj()) *>
-                NoContent()
-          }
-        )
-
-      protected def sessions: SessionAuth = auth
+  /** 連携を始める: state を保存し、stui の認可の画面の URL を返す（連携が設定されていなければ None）。 */
+  def connectUrl(userId: UUID, returnTo: Option[String]): IO[Option[String]] =
+    cfg.traverse { c =>
+      val state = Crypto.randomToken(); val verifier = Crypto.randomToken(48)
+      val back = sbirds.shared.SafePath.orElse(returnTo, "/settings")
+      tokens.saveState(state, userId, Provider, verifier, back, Instant.now().plusSeconds(600)).as(
+        Uri.unsafeFromString(c.url + "/oauth/authorize").withQueryParams(Map(
+          "response_type" -> "code",
+          "client_id" -> c.clientId,
+          "redirect_uri" -> redirectUri,
+          "scope" -> "read write",
+          "state" -> state,
+          "code_challenge" -> Crypto.pkceChallenge(verifier),
+          "code_challenge_method" -> "S256"
+        )).renderString
+      )
     }
-    R.r
-  }
+
+  /**
+   * stui から戻ってきたとき: state を確かめ、code をトークンに換えて保存する。戻り先の URL を返す（state がなければ None）。
+   * owner はその要求が連携を始めた本人のブラウザーからか（他人に state を踏ませて、その人の stui のトークンを自分に結び付けるのを防ぐ）。
+   */
+  def callback(state: Option[String], code: Option[String], owner: UUID => IO[Boolean]): IO[Option[String]] =
+    (cfg, state).tupled.traverse { (c, st) =>
+      tokens.takeState(st, Provider).flatMap {
+        case None => IO.pure("/settings?integration=stui&result=expired")
+        case Some((userId, verifier, back)) =>
+          owner(userId).flatMap {
+            case false => IO.pure("/settings?integration=stui&result=expired")
+            case true => exchange(c, code, userId, verifier).map(r => s"$back?integration=stui&result=$r")
+          }
+      }
+    }
+
+  /** code をトークンに換えて保存する。結果（connected・denied・error）。 */
+  private def exchange(c: LinkService, code: Option[String], userId: UUID, verifier: String): IO[String] =
+    code match {
+      case None => IO.pure("denied")
+      case Some(code) =>
+        val form = UrlForm(
+          "grant_type" -> "authorization_code",
+          "code" -> code,
+          "redirect_uri" -> redirectUri,
+          "code_verifier" -> verifier
+        )
+        val tr = Request[IO](Method.POST, Uri.unsafeFromString(c.apiUrl + "/oauth/token")).withEntity(form)
+          .putHeaders(basic(c))
+        http.expect[Json](tr).timeout(15.seconds).attempt.flatMap {
+          case Right(j) =>
+            j.hcursor.get[String]("access_token").toOption match {
+              case Some(t) => tokens.saveToken(userId, Provider, box.encrypt(t)).as("connected")
+              case None => IO.pure("error")
+            }
+          case Left(_) => IO.pure("error")
+        }
+    }
+
+  /** 連携を外す（stui のトークンを取り消してから消す）。 */
+  def disconnect(userId: UUID): IO[Unit] =
+    cfg.traverse_ { c =>
+      token(userId).flatMap(_.traverse_ { t =>
+        http.run(Request[IO](Method.POST, Uri.unsafeFromString(c.apiUrl + "/oauth/revoke"))
+          .withEntity(UrlForm("token" -> t)).putHeaders(basic(c)))
+          .use(_ => IO.unit).timeout(10.seconds).handleError(_ => ())
+      }) *> tokens.deleteToken(userId, Provider)
+    }
+
+  /** 連携の画面に出すもの（設定されていなければ None）。 */
+  def link: Option[LinkService] = cfg
 }

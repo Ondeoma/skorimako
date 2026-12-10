@@ -54,8 +54,8 @@ object Main extends IOApp.Simple {
         // skorimako は観測の受け口なので、SQL ごとのトレースは残さない
         xa <- Database.transactor(cfg.db, telemetry = false)
         http <- EmberClientBuilder.default[IO].withTimeout(30.seconds).build
-        // 利用者が決めた宛先（アラートの通知先）へ送るクライアント. WEBHOOK_DENY_PRIVATE=true なら、確かめた IP にそのままつなぐ
-        hookHttp <- NetGuard.client(NetGuard.Policy.of(!cfg.api.webhookDenyPrivate))
+        // 利用者が決めた宛先（アラートの通知先）へ送るクライアント. 確かめた IP にそのままつなぐ（loopback・メタデータには届かない）
+        hookHttp <- NetGuard.client(cfg.api.webhookPolicy)
         users = new UserStore(xa)
         streams = new StreamStore(xa)
         alerts = new AlertStore(xa)
@@ -101,14 +101,16 @@ object Main extends IOApp.Simple {
           stuiCli,
           stats,
           push,
-          cfg.smtp.map(new sbirds.mail.SmtpMailer(_))
+          cfg.smtp.map(new sbirds.mail.SmtpMailer(_)),
+          // 時刻が来たときの評価は、ルールを作った人の今の権限で（同時実行の枠は利用者ごとに数えない）
+          id => sess.sessionFor(id).map(_.map(_.viewer.copy(key = None)))
         )
         // エラーの集約: 取り込んだ行を待ち行列に入れ、裏で種類ごとにまとめる
         errorStore = new ErrorStore(xa)
         errorSvc <-
           Resource.eval(ErrorService.create(errorStore, alertSvc.notifier, cfg.errors, cfg.api.publicUrl, stats))
         errorLinks <- Resource.eval(ErrorLinks.create(cfg.errors, http))
-        ingest = new IngestService(ingester, transform, errorSvc.offer)
+        ingest = new IngestService(ingester, transform, acl, errorSvc.offer)
         selfMon = new SelfMonitor(ingest, stats, apps, streams, lock, cfg.nodeId)
         _ <- Resource.eval(startupNotes(cfg))
         _ <- Resource.eval(IO.whenA(cfg.selfMonitor)(selfMon.ensureDashboard.handleErrorWith(e =>
@@ -134,17 +136,17 @@ object Main extends IOApp.Simple {
           GrpcIngest.resource(cfg.bindHost.toString, cfg.api.grpcPort, ingest, sess, cfg.api.maxIngestBytes.toInt)
         else Resource.unit[IO]
         rest =
-          Health.routes(Database.isPrimary(xa), s"ok ${cfg.nodeId}", errorDetail = true) <+>
+          Health.routes(Database.isPrimary(xa), s"ok ${cfg.nodeId}", errorDetail = false) <+>
             new AuthRoutes(oidc, users, sess, cfg.api).routes <+>
             new UserRoutes(users, sess).routes <+>
             ingestRoutes.routes <+>
             new PromRoutes(ingest, engine, streams, sess, cfg.api).routes <+>
-            new DataRoutes(streams, alerts, engine, ingester, transform, objects, users, sess, cfg.api).routes <+>
+            new DataRoutes(streams, alerts, engine, ingester, transform, users, sess, cfg.api).routes <+>
             new AlertRoutes(alerts, alertSvc, users, box, sess, acl).routes <+>
             new ErrorRoutes(errorStore, errorSvc, errorLinks, users, alerts, sess, acl).routes <+>
             new AppRoutes(apps, streams, users, sess).routes <+>
             new OAuthRoutes(new sbirds.oauth.OAuthKeyStore(xa, revokeOnReuse = true), users, sess, cfg.api).routes <+>
-            stuiCli.routes(sess, users) <+>
+            new StuiRoutes(stuiCli, sess, users).routes <+>
             new LinkRoutes(streams, alertSvc.access, apps, acl, sess, cfg.api).routes <+>
             new PushRoutes(pushStore, push.publicKey, sess).routes <+>
             peers.routes
@@ -156,7 +158,7 @@ object Main extends IOApp.Simple {
           .withShutdownTimeout(5.seconds)
           .withMaxHeaderSize(64 * 1024)
           .withHttpApp(Errors.handle(
-            Guards(RateLimit(all, cfg.api.rateLimit), cfg.api).orNotFound,
+            Guards(RateLimit(all, cfg.api.rateLimit, rumPerMinute = cfg.api.rumPerMinute), cfg.api).orNotFound,
             ErrorCode.Unexpected
           ))
           .build

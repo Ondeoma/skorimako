@@ -23,11 +23,13 @@ object Viewer {
  */
 final class Acl private (store: StreamStore, cache: Ref[IO, (Long, Map[(String, String), Set[String]])]) {
 
-  private def table: IO[Map[(String, String), Set[String]]] =
+  private type Table = Map[(String, String), Set[String]]
+
+  private def table: IO[Table] =
     IO.monotonic.flatMap { now =>
       cache.get.flatMap {
         (at, m) =>
-          if now.toMillis - at < 30000 && at > 0 then IO.pure(m)
+          if now.toMillis - at < Acl.refresh.toMillis && at > 0 then IO.pure(m)
           else
             store.restricted.map(_.map((t, n, gs) => (t, n) -> gs.toSet).toMap).flatTap(m =>
               cache.set((now.toMillis, m))
@@ -35,26 +37,35 @@ final class Acl private (store: StreamStore, cache: Ref[IO, (Long, Map[(String, 
       }
     }
 
+  /** その人が見られるか（制限がなければ全員、あればそのグループの人と管理者）。 */
+  private def allowed(t: Table, v: Viewer, key: (String, String)): Boolean =
+    v.admin || t.get(key).forall(_.exists(v.groups.contains))
+
   def invalidate: IO[Unit] = cache.set((0L, Map.empty))
 
   def visible(v: Viewer, streamType: String, name: String): IO[Boolean] =
-    if v.admin then IO.pure(true) else table.map(_.get((streamType, name)).forall(_.exists(v.groups.contains)))
+    if v.admin then IO.pure(true) else table.map(allowed(_, v, (streamType, name)))
 
   /** 見られるものだけに絞る。 */
   def filter[A](v: Viewer, streamType: String, xs: List[A])(name: A => String): IO[List[A]] =
-    if v.admin then IO.pure(xs)
-    else table.map(t => xs.filter(x => t.get((streamType, name(x))).forall(_.exists(v.groups.contains))))
+    filterTyped(v, xs)(x => (streamType, name(x)))
+
+  def filterTyped[A](v: Viewer, xs: List[A])(key: A => (String, String)): IO[List[A]] =
+    if v.admin then IO.pure(xs) else table.map(t => xs.filter(x => allowed(t, v, key(x))))
 
   /** その人が見られないストリーム（種類, 名前）。 */
   def hidden(v: Viewer): IO[List[(String, String)]] =
-    if v.admin then IO.pure(Nil) else table.map(_.collect { case (k, gs) if !gs.exists(v.groups.contains) => k }.toList)
+    if v.admin then IO.pure(Nil) else table.map(t => t.keys.filterNot(allowed(t, v, _)).toList)
 
-  def filterTyped[A](v: Viewer, xs: List[A])(key: A => (String, String)): IO[List[A]] =
-    if v.admin then IO.pure(xs) else table.map(t => xs.filter(x => t.get(key(x)).forall(_.exists(v.groups.contains))))
+  /** names のうち、その人が見られない最初のストリーム（取り込みの確かめ）。 */
+  def firstHidden(v: Viewer, streamType: String, names: Iterable[String]): IO[Option[String]] =
+    if v.admin then IO.pure(None) else table.map(t => names.find(n => !allowed(t, v, (streamType, n))))
 }
 
 object Acl {
   def create(store: StreamStore): IO[Acl] =
     Ref.of[IO, (Long, Map[(String, String), Set[String]])]((0L, Map.empty)).map(new Acl(store, _))
+
+  /** 閲覧の制限の一覧を読み直す間隔（ほかのノードで変えたものは、最長でこれだけ遅れて効く）。 */
   val refresh: FiniteDuration = 30.seconds
 }

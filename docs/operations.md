@@ -130,6 +130,8 @@ service:
 | `FLUSH_SECONDS` | 10 | 取り込んだ行を書き出す間隔 |
 | `FLUSH_ROWS` | 200000 | 1つのストリームにこれだけたまったら早めに書き出す |
 | `MAX_BUFFERED_ROWS` | 2000000 | 書き出す前の行の上限（超えたら 503） |
+| `MAX_BUFFERED_MB` | 512 | 書き出す前の行のメモリの目安の上限（超えたら 503） |
+| `MAX_STREAM_FIELDS` | 1000 | 1つのストリームの列の数の上限（超えた新しい列は捨てる） |
 | `WAL_SYNC` | false | 受けるたびに fsync する |
 | `MAX_INGEST_MB` | 32 | 取り込みの本文の上限（圧縮したまま。展開後は 256MB まで） |
 | `RETENTION_DAYS` | 30 | 保持期間の既定（ストリームごとに変えられる） |
@@ -146,8 +148,10 @@ service:
 | `ERROR_REPO_BRANCH` | main | 版からコミットが分からないときに見るブランチ |
 | `ERROR_REPO_TOKEN` | | リポジトリ（spiwakawaka）の読み取りのトークン。あれば ErrorCode.scala を読んで該当行へのリンクにする |
 | `ERROR_SPIKE_MIN`・`ERROR_SPIKE_FACTOR` | 50・10 | 急増の通知（直近 1 時間がこの回数以上で、それまでの 24 時間の平均のこの倍以上） |
-| `WEBHOOK_DENY_PRIVATE` | false | アラートの通知先にプライベートの IP を許さない |
-| `RATE_LIMIT_AUTH`・`RATE_LIMIT_PUBLIC` | 20・120 | IP ごとの1分あたりの回数の上限。ログインと OAuth の認可の画面（`/auth/…`・`/oauth/authorize`）と、OAuth のトークンの発行・失効（`/oauth/token`・`/oauth/revoke`）。0 で制限しない。ノードごとに数える。観測データの取り込み（`/v1/…`・`/rum/…`・`/api/ingest/…`・remote write）と、ログインした人・APIキーの API は数えない |
+| `WEBHOOK_DENY_PRIVATE` | false | アラートの通知先にプライベートの IP を許さない（既定でも loopback・リンクローカル（メタデータ）は許さない） |
+| `WEBHOOK_ALLOW` | | 通知先として加えて許す相手（ホスト名・IP・CIDR のカンマ区切り。同じホストの stui など） |
+| `RATE_LIMIT_AUTH`・`RATE_LIMIT_PUBLIC` | 20・120 | IP ごとの1分あたりの回数の上限。ログインと OAuth の認可の画面（`/auth/…`・`/oauth/authorize`）と、OAuth のトークンの発行・失効（`/oauth/token`・`/oauth/revoke`）。0 で制限しない。ノードごとに数える。観測データの取り込み（`/v1/…`・`/api/ingest/…`・remote write）と、ログインした人・APIキーの API は数えない |
+| `RATE_LIMIT_RUM` | 600 | ブラウザの観測（`POST /rum/…`）の IP ごとの1分あたりの回数の上限（だれでも送れる入口のため）。0 で制限しない |
 | `TRUSTED_PROXIES` | | リバースプロキシの IP か CIDR（カンマ区切り）。そこから来た要求だけ `X-Forwarded-For` から利用者の IP を読む。リバースプロキシの後ろに置くときは必ず設定する（未設定だと全員がプロキシの IP として数えられ、上限にすぐ達する） |
 | `TIMEZONE` | Asia/Tokyo | 日付の区切り・画面の時刻の表示に使うタイムゾーン |
 | `STATIC_DIR` | | 画面（`dist/static`）を配信する |
@@ -157,7 +161,8 @@ service:
 ## 5. 運用
 
 - **容量**: 画面の「ストリーム」で行数・保存量・データの範囲を見る。保持期間はストリームごとに変えられる（管理者）。
-  消したデータは、削除の印から1時間後に S3 から消える。
+  消したデータは、削除の印から1時間後に S3 から消える（ストリームの削除は次の片付けで）。アラートの履歴（180 日）・監査ログ（730 日）・
+  送信の記録（30 日）は `RETENTION_DAYS` とは別の固定の期間で消える。
 - **取り込みの遅れ**: 管理の「取り込み」で、そのノードの書き出す前の行の数と、動いているノードが見られる。増え続けるなら S3・PostgreSQL への書き出しが
   失敗している（ログに `flush failed`。「skorimako 自身」のダッシュボードとログのストリーム `skorimako` にも出る）。
 - **自己監視**: 「skorimako 自身」のダッシュボード（取り込み・書き出す前の行・検索・失敗・JVM・CPU・警告）。`skorimako_flush_failures_total` などにアラートを付けておくとよい。

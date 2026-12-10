@@ -126,7 +126,7 @@ def isOpen(s: State, i: Int) = s.open.mapC(_.contains(i))
 
 def entries(row: Map[String, Json]): List[(String, Json)] = row.toList.filter(!_._2.isNull).sortBy(_._1)
 
-def literal(j: Json): String = if (j.isNumber || j.isBoolean) j.noSpaces else "'" + Fmt.cell(j).replace("'", "''") + "'"
+def literal(j: Json): String = if (j.isNumber || j.isBoolean) j.noSpaces else SqlLiteral(Fmt.cell(j))
 
 def ident(k: String): String = if (k.matches("[a-z_][a-z0-9_]*")) k else "\"" + k + "\""
 

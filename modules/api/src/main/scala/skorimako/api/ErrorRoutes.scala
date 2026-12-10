@@ -141,15 +141,13 @@ final class ErrorRoutes(store: ErrorStore,
 
 object ErrorRoutes {
 
-  private def lit(s: String): String = "'" + s.replace("'", "''") + "'"
-
   /** ログの画面で同じエラーを探すリンク（ログから見つけた種類だけ。コードがあれば本文の先頭、なければ例外の型）。 */
   def logsUrl(g: ErrorGroupRow): Option[String] =
     Option.when(g.source == ErrorSource.Log) {
-      val cond = g.errorCode.map(c => s"body LIKE ${lit(s"[$c]%")}").orElse(
-        Option(g.exceptionType).filter(_.nonEmpty).map(t => s"exception_type = ${lit(t)}")
+      val cond = g.errorCode.map(c => s"body LIKE ${SqlText.lit(s"[$c]%")}").orElse(
+        Option(g.exceptionType).filter(_.nonEmpty).map(t => s"exception_type = ${SqlText.lit(t)}")
       )
-      val where = (s"service_name = ${lit(g.service)}" :: cond.toList).mkString(" AND ")
+      val where = (s"service_name = ${SqlText.lit(g.service)}" :: cond.toList).mkString(" AND ")
       val q =
         Uri(path = Uri.Path.unsafeFromString("/logs")).withQueryParam("stream", g.stream).withQueryParam("where", where)
       q.renderString

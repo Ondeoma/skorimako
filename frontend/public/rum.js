@@ -5,6 +5,8 @@
  * 送るもの: ページの表示（読み込みの時間・Web Vitals: LCP・FCP・CLS・INP・TTFB）、JavaScript のエラー・Promise の拒否、
  * fetch・XMLHttpRequest の失敗（HTTP 400 以上）、window.skorimako.track(name, attrs) で送る独自のイベント。
  * 利用者の識別: window.skorimako.setUser(id)、共通の属性: window.skorimako.setContext({ version: '1.2.3' })。
+ * URL（ページ・参照元・失敗した通信）は、既定でクエリ（?…）とフラグメント（#…）を落とす（再設定・招待のトークンや OAuth の code を集めない）。
+ * 残すときは data-keep-query="true" を付ける。
  */
 (function () {
   'use strict'
@@ -13,8 +15,15 @@
   var token = script.getAttribute('data-token')
   var endpoint = (script.getAttribute('data-endpoint') || new URL(script.src).origin).replace(/\/$/, '')
   var sampleRate = parseFloat(script.getAttribute('data-sample-rate') || '1')
+  var keepQuery = script.getAttribute('data-keep-query') === 'true'
   if (!token) return
 
+  // URL のクエリとフラグメントを落とす（data-keep-query="true" なら長さだけ切る）
+  function clean(u, max) {
+    u = String(u || '')
+    if (!keepQuery && u) { try { var x = new URL(u, location.href); u = x.origin === 'null' ? x.protocol : x.origin + x.pathname } catch (e) { u = u.split(/[?#]/)[0] } }
+    return u.slice(0, max)
+  }
   function rid() { return Math.random().toString(36).slice(2, 10) + Date.now().toString(36) }
   function store(k, f) { try { var v = sessionStorage.getItem(k); if (!v) { v = f(); sessionStorage.setItem(k, v) } return v } catch (e) { return f() } }
 
@@ -35,7 +44,7 @@
 
   function base() {
     return {
-      view_id: view, url: location.href.slice(0, 1000), path: location.pathname, referrer: document.referrer.slice(0, 500), title: document.title.slice(0, 200),
+      view_id: view, url: clean(location.href, 1000), path: location.pathname, referrer: clean(document.referrer, 500), title: document.title.slice(0, 200),
       viewport: innerWidth + 'x' + innerHeight, language: navigator.language
     }
   }
@@ -113,7 +122,7 @@
 
   addEventListener('error', function (e) {
     if (e.target && e.target !== window && e.target.tagName) {
-      push('error', { error_type: 'resource', message: (e.target.tagName + ' ' + (e.target.src || e.target.href || '')).slice(0, 1000) })
+      push('error', { error_type: 'resource', message: (e.target.tagName + ' ' + clean(e.target.src || e.target.href || '', 1000)).slice(0, 1000) })
       return
     }
     push('error', { error_type: (e.error && e.error.name) || 'Error', message: String(e.message).slice(0, 2000), source: e.filename, line: e.lineno, column: e.colno,
@@ -132,10 +141,10 @@
     var url = typeof input === 'string' ? input : (input && input.url) || ''
     var method = (init && init.method) || (input && input.method) || 'GET'
     return origFetch.apply(this, arguments).then(function (res) {
-      if (res.status >= 400 && url.indexOf('/rum/v1/') < 0) push('resource_error', { method: method, request_url: url.slice(0, 1000), status: res.status, duration: Date.now() - start })
+      if (res.status >= 400 && url.indexOf('/rum/v1/') < 0) push('resource_error', { method: method, request_url: clean(url, 1000), status: res.status, duration: Date.now() - start })
       return res
     }, function (err) {
-      if (url.indexOf('/rum/v1/') < 0) push('resource_error', { method: method, request_url: url.slice(0, 1000), status: 0, message: String(err).slice(0, 500), duration: Date.now() - start })
+      if (url.indexOf('/rum/v1/') < 0) push('resource_error', { method: method, request_url: clean(url, 1000), status: 0, message: String(err).slice(0, 500), duration: Date.now() - start })
       throw err
     })
   }
@@ -144,7 +153,7 @@
   XMLHttpRequest.prototype.send = function () {
     var x = this, start = Date.now()
     x.addEventListener('loadend', function () {
-      if (x.__sko && (x.status >= 400 || x.status === 0)) push('resource_error', { method: x.__sko.method, request_url: x.__sko.url.slice(0, 1000), status: x.status, duration: Date.now() - start })
+      if (x.__sko && (x.status >= 400 || x.status === 0)) push('resource_error', { method: x.__sko.method, request_url: clean(x.__sko.url, 1000), status: x.status, duration: Date.now() - start })
     })
     return XS.apply(this, arguments)
   }

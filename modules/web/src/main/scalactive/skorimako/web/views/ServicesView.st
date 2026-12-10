@@ -90,7 +90,7 @@ def clickMap(s: State, e: Event): Unit =
   Option(e.target.asInstanceOf[Element].closest("[data-name]")).foreach(el => pick(s, el.getAttribute("data-name")))
 
 def tracesLink(s: State) = s.selected.mapC(x => "/traces?service=" + Api.enc(x))
-def logsLink(s: State) = s.selected.mapC(x => "/logs?where=" + Api.enc(s"service_name = '$x'"))
+def logsLink(s: State) = s.selected.mapC(x => "/logs?where=" + Api.enc(s"service_name = ${SqlLiteral(x)}"))
 </script>
 
 <template>

@@ -64,6 +64,10 @@ class DuckSpec extends munit.FunSuite {
       intercept[java.sql.SQLException](s.query(s"SELECT * FROM glob('${dir.resolve("cache")}/*')", 10))
       // 設定は変えられない
       intercept[java.sql.SQLException](s.query("SET enable_external_access = true", 10))
+      // ほかのデータベースを開く・ファイルに書き出すこともできない
+      intercept[java.sql.SQLException](s.query(s"ATTACH '${dir.resolve("other.db")}' AS other", 10))
+      intercept[java.sql.SQLException](s.query(s"COPY (SELECT 1) TO '${dir.resolve("out.csv")}'", 10))
+      assert(!Files.exists(dir.resolve("out.csv")) && !Files.exists(dir.resolve("other.db")))
     } finally s.close()
   }
 

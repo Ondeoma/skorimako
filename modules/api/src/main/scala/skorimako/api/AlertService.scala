@@ -23,6 +23,7 @@ import scala.concurrent.duration.*
  * 通知: 状態が変わったとき（発生・解消）と、発生中に沈黙の時間が過ぎたときに、通知先へ送る（送信待ちの表から再試行つきで）。
  * http は利用者が決めた通知先へ送るクライアント（Main で NetGuard.client から作る。リダイレクトは追わない）。
  * mailer はメールの通知先に送る（SMTP_HOST が未設定なら None で、メールの通知先には送らない）。
+ * ownerOf はルールを作った人の今の権限（無効・いない人は None）。時刻が来たときの評価は、その人の権限で行う。
  */
 final class AlertService(store: AlertStore,
                          engine: QueryEngine,
@@ -32,7 +33,8 @@ final class AlertService(store: AlertStore,
                          val stui: StuiClient,
                          stats: Stats,
                          push: PushService,
-                         mailer: Option[sbirds.mail.Mailer] = None) {
+                         mailer: Option[sbirds.mail.Mailer] = None,
+                         ownerOf: UUID => IO[Option[Viewer]] = _ => IO.pure(None)) {
 
   // ---------------------------------------------------------------- 検査・評価
 
@@ -151,12 +153,27 @@ final class AlertService(store: AlertStore,
     }
   }
 
+  /**
+   * 時刻が来たときの評価: ルールを作った人の今の権限で行う（保存した後に閲覧を制限したストリーム・グループから外れた人のルールは、
+   * 評価せずに「評価できない」にする。見られない値を通知で流し続けない）。作った人がいない・無効のルールも同じ。
+   */
+  private def evaluateAsOwner(rule: RuleRow,
+                              now: Instant): IO[Either[String, (String, List[AlertHitDto], List[AlertHitDto])]] =
+    rule.createdById.flatTraverse(ownerOf).flatMap {
+      case None => IO.pure(Left("ルールを作った人がいないか無効になっているため、評価できません"))
+      case Some(v) =>
+        access.canSee(v, rule.toReq).ifM(
+          evaluate(rule.toReq, now, v),
+          IO.pure(Left("ルールを作った人が対象のストリームを見られないため、評価できません"))
+        )
+    }
+
   /** 時刻が来たルールを評価して、結果を記録する。 */
   def tick: IO[Int] =
     store.claimDue(20).flatMap(_.traverse { rule =>
       IO.realTimeInstant.flatMap { now =>
         stats.inc("skorimako_alert_evaluations_total")
-        evaluate(rule.toReq, now).attempt.map(_.leftMap(e =>
+        evaluateAsOwner(rule, now).attempt.map(_.leftMap(e =>
           s"評価できませんでした: ${e.getClass.getSimpleName}"
         ).flatten).flatMap {
           case Left(e) =>
@@ -222,8 +239,6 @@ final class AlertService(store: AlertStore,
   /** 通知先へ送るもの（エラーの通知と共通）。 */
   val notifier: Notifier = new Notifier(http, box, cfg, stui, stats, mailer)
 
-  def allowedHost(url: String): IO[Boolean] = notifier.allowedHost(url)
-
   private def ruleUrl(id: UUID): String = s"${cfg.publicUrl}/alerts/$id"
 
   /** 通知の中身。 */
@@ -263,18 +278,6 @@ final class AlertService(store: AlertStore,
       "アラート"
     )
   }
-
-  /** 通知の見出し・本文・リンク（stui のチャンネルとメール）。 */
-  def message(d: DeliveryRow): (String, String, String) = {
-    val n = notice(d)
-    (n.title, n.text, n.url)
-  }
-
-  /** メールの件名と本文（プレーンテキスト）。 */
-  def mail(d: DeliveryRow): (String, String) = notifier.mail(notice(d))
-
-  /** 通知の本文。stui は Markdown、Slack は mrkdwn、webhook は JSON。 */
-  def payload(d: DeliveryRow): Json = notifier.payload(d.kind, notice(d))
 
   def send(d: DeliveryRow): IO[OutboxResult] =
     notifier.send(NoticeTarget(d.id, d.kind, d.url, d.secret, d.targetUserId), notice(d))

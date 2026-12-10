@@ -5,7 +5,7 @@ object SqlText {
 
   def ident(name: String): String = "\"" + name.replace("\"", "\"\"") + "\""
 
-  def lit(s: String): String = "'" + s.replace("'", "''") + "'"
+  def lit(s: String): String = skorimako.shared.SqlLiteral(s)
 
   enum Token {
     case Word(
@@ -64,12 +64,18 @@ object SqlText {
       else if c.isLetter || c == '_' then {
         val s = i
         while i < n && (sql(i).isLetterOrDigit || sql(i) == '_' || sql(i) == '$') do i += 1
-        out += Token.Word(sql.substring(s, i))
+        val w = sql.substring(s, i)
+        // E'…' は \' で引用を閉じない（ここでの読み方と DuckDB の読み方がずれる）ので断る
+        if w.equalsIgnoreCase("e") && i < n && sql(i) == '\'' then err = Some("E'…' の文字列は使えません（'…' を使ってください）")
+        else out += Token.Word(w)
       } else if c.isDigit then {
         val s = i
         while i < n && (sql(i).isLetterOrDigit || sql(i) == '.') do i += 1
         out += Token.Num(sql.substring(s, i))
-      } else {
+      } else if c == '$' then
+        // $$…$$・$tag$…$tag$ の文字列とパラメーター（$1）は、ここでの読み方と DuckDB の読み方がずれるので断る
+        err = Some("$ で始まる書き方（$$…$$ の文字列・パラメーター）は使えません")
+      else {
         out += Token.Sym(c.toString)
         i += 1
       }

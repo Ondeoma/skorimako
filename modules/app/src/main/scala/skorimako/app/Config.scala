@@ -7,6 +7,7 @@ import cats.syntax.all.*
 import skorimako.api.*
 import sbirds.auth.OidcConfig
 import sbirds.mail.SmtpConfig
+import sbirds.net.NetGuard
 import skorimako.engine.*
 import skorimako.storage.S3Config
 
@@ -74,6 +75,12 @@ object Config {
       clients <- sbirds.oauth.OAuthClient.fromEnv()
       // RATE_LIMIT_AUTH・RATE_LIMIT_PUBLIC（IP ごとの1分あたりの回数. 0 で制限しない）・TRUSTED_PROXIES
       rate <- sbirds.http.RateLimitConfig.fromEnv()
+      // 通知先へつなぐ決まり: 既定は社内のネットワークまで（loopback・リンクローカルは断る）. WEBHOOK_DENY_PRIVATE=true なら外だけ.
+      // WEBHOOK_ALLOW（ホスト名・IP・CIDR のカンマ区切り）は、それに加えて許す相手（同じホストの stui など）
+      hookPolicy <- NetGuard.Policy.allowList(
+        list("WEBHOOK_ALLOW"),
+        if enabled("WEBHOOK_DENY_PRIVATE") then NetGuard.Allow.PublicOnly else NetGuard.Allow.Private
+      ).left.map(e => s"WEBHOOK_ALLOW: $e")
     } yield {
       val base = pub.stripSuffix("/")
       val dataDir = Paths.get(opt("DATA_DIR").getOrElse("data")).toAbsolutePath.normalize()
@@ -97,9 +104,11 @@ object Config {
           retentionDays = retention,
           flushSeconds = flush,
           maxIngestBytes = int("MAX_INGEST_MB").getOrElse(32).toLong * 1024 * 1024,
-          webhookDenyPrivate = enabled("WEBHOOK_DENY_PRIVATE"),
+          webhookPolicy = hookPolicy,
           oauthClients = clients,
           rateLimit = rate,
+          // RUM（だれでも送れる入口）の IP ごとの1分あたりの回数. 0 で制限しない
+          rumPerMinute = int("RATE_LIMIT_RUM").filter(_ >= 0).getOrElse(RateLimit.DefaultRumPerMinute),
           // STUI_URL・STUI_CLIENT_ID・STUI_CLIENT_SECRET（STUI_INTERNAL_URL はサーバーから呼ぶ URL）
           stui = (opt("STUI_URL"), opt("STUI_CLIENT_ID"), opt("STUI_CLIENT_SECRET")).mapN((u, id, sec) =>
             LinkService("stui", u.stripSuffix("/"), id, sec, opt("STUI_INTERNAL_URL").map(_.stripSuffix("/")))
@@ -141,7 +150,9 @@ object Config {
           flush.seconds,
           int("FLUSH_ROWS").getOrElse(200000),
           int("MAX_BUFFERED_ROWS").getOrElse(2000000).toLong,
-          enabled("WAL_SYNC")
+          enabled("WAL_SYNC"),
+          maxBufferedBytes = int("MAX_BUFFERED_MB").filter(_ > 0).getOrElse(512).toLong * 1024 * 1024,
+          maxStreamFields = int("MAX_STREAM_FIELDS").filter(_ > 0).getOrElse(1000)
         ),
         query = QueryConfig(
           dataDir.resolve("cache"),

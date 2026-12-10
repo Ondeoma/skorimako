@@ -76,6 +76,26 @@ final case class TracePart(traceId: String,
 /** ストリーム・列の型・データのファイル・トレースの索引・取り込みの量。 */
 final class StreamStore(xa: Transactor[IO]) extends TxStore(xa) {
 
+  /**
+   * ファイルのタグ（jsonb）を全件展開する問い合わせ（ラベルの値・サービス名・メトリクスの送り元）の結果を、少しの間だけ覚える
+   * （画面や Grafana が続けて呼ぶたびに data_file を全件走査しないように。新しい値は最長 StreamStore.TagCacheTtl 遅れて出る）.
+   */
+  private val tagCache = new java.util.concurrent.ConcurrentHashMap[Any, (Long, Any)]()
+
+  private def cachedTags[A](key: Any)(load: IO[A]): IO[A] =
+    IO.monotonic.map(_.toMillis).flatMap { now =>
+      Option(tagCache.get(key)).filter(_._1 > now) match {
+        case Some((_, v)) => IO.pure(v.asInstanceOf[A])
+        case None =>
+          load.flatTap(v =>
+            IO {
+              if tagCache.size > 1000 then tagCache.clear()
+              tagCache.put(key, (now + StreamStore.TagCacheTtl.toMillis, v))
+            }
+          )
+      }
+    }
+
   private val dtoCols =
     fr"""s.id, s.name, s.stream_type, s.retention_days, s.doc_count, s.stored_bytes, s.file_count, s.min_ts, s.max_ts,
                              s.description, s.unit, s.metric_type, s.updated_at, s.allowed_groups, s.max_rows_per_minute"""
@@ -114,8 +134,23 @@ final class StreamStore(xa: Transactor[IO]) extends TxStore(xa) {
       (fr"select" ++ rowCols ++ fr"from stream where stream_type = $streamType and name = $name").query[StreamRow].unique
   )
 
+  /** いくつかのストリームをまとめて登録する（すでにあるものはそのまま。1 文で）。 */
+  def ensureAll(streamType: String, names: List[String]): IO[Unit] =
+    if names.isEmpty then IO.unit
+    else
+      tx(sql"""insert into stream (id, stream_type, name)
+               select gen_random_uuid(), $streamType, n from unnest(${names.toArray}) n
+               on conflict (stream_type, name) do nothing""".update.run.void)
+
   def find(streamType: String, name: String): IO[Option[StreamRow]] = tx((fr"select" ++ rowCols ++
     fr"from stream where stream_type = $streamType and name = $name").query[StreamRow].option)
+
+  /** 名前の一覧のストリーム（あるものだけ。1 文で読む）。 */
+  def findMany(streamType: String, names: List[String]): IO[List[StreamRow]] =
+    if names.isEmpty then IO.pure(Nil)
+    else
+      tx((fr"select" ++ rowCols ++ fr"from stream where stream_type = $streamType and name = any(${names.toArray})")
+        .query[StreamRow].to[List])
 
   def byId(id: UUID): IO[Option[StreamRow]] =
     tx((fr"select" ++ rowCols ++ fr"from stream where id = $id").query[StreamRow].option)
@@ -164,26 +199,55 @@ final class StreamStore(xa: Transactor[IO]) extends TxStore(xa) {
           where id = $id and (description <> $description or unit <> $unit or metric_type <> $metricType)""".update.run.void
   )
 
-  /** ストリームを消す（ファイルは削除の印を付けて後で S3 から消す）。 */
-  def delete(id: UUID): IO[List[String]] = tx(
+  /** ストリームを消す（ファイルのキーは object_trash に移し、片付けが S3 から消す）。移したファイルの数。 */
+  def delete(id: UUID): IO[Int] = tx(
     for {
-      keys <- sql"select s3_key from data_file where stream_id = $id".query[String].to[List]
+      n <- sql"""insert into object_trash (s3_key) select s3_key from data_file where stream_id = $id
+                 on conflict do nothing""".update.run
       _ <- sql"delete from stream where id = $id".update.run
-    } yield keys
+    } yield n
   )
 
+  /** 消したストリームのファイルのキー（古いものから limit 個）。 */
+  def trashed(limit: Int): IO[List[String]] =
+    tx(sql"select s3_key from object_trash order by created_at limit $limit".query[String].to[List])
+
+  /** S3 から消せたキーを object_trash から消す。 */
+  def forgetTrash(keys: List[String]): IO[Unit] =
+    if keys.isEmpty then IO.unit
+    else tx(sql"delete from object_trash where s3_key = any(${keys.toArray})".update.run.void)
+
+  /** keys のうち、今も使っている（削除の印のない）ファイルのキー。キャッシュの掃除に使う。 */
+  def liveKeys(keys: List[String]): IO[Set[String]] =
+    if keys.isEmpty then IO.pure(Set.empty)
+    else
+      tx(sql"select s3_key from data_file where s3_key = any(${keys.toArray}) and deleted_at is null".query[
+        String
+      ].to[Set])
+
   // ---------------------------------------------------------------- 列の型
+
+  /** いくつかのストリームの列（ストリームの ID ごと。1 文で読む）。 */
+  def fieldsOf(streamIds: List[UUID]): IO[Map[UUID, List[FieldDto]]] =
+    if streamIds.isEmpty then IO.pure(Map.empty)
+    else
+      tx(sql"select stream_id, name, field_type from stream_field where stream_id = any(${streamIds.toArray}) order by name"
+        .query[(UUID, String, String)].to[List]).map(_.groupMap(_._1)((_, n, t) => FieldDto(n, t)))
 
   def fields(streamId: UUID): IO[List[FieldDto]] = tx(
     sql"select name, field_type from stream_field where stream_id = $streamId order by name".query[FieldDto].to[List]
   )
 
-  /** 列の型を登録し、確定した型を返す（すでにあれば食い違いを広げる: 整数と小数は小数、ほかは文字列）。 */
-  def mergeFields(streamId: UUID, inferred: Map[String, String]): IO[Map[String, String]] =
+  /**
+   * 列の型を登録し、確定した型を返す（すでにあれば食い違いを広げる: 整数と小数は小数、ほかは文字列）。
+   * ストリームの列の数が maxFields に達していれば、新しい列は登録しない（返す型にも入らない＝書き出さない）。
+   */
+  def mergeFields(streamId: UUID,
+                  inferred: Map[String, String],
+                  maxFields: Int = Int.MaxValue): IO[Map[String, String]] =
     if inferred.isEmpty then IO.pure(Map.empty)
     else
       tx {
-        val names = inferred.keys.toList
         val ins = Update[(UUID, String, String)](
           """insert into stream_field (stream_id, name, field_type) values (?, ?, ?)
            on conflict (stream_id, name) do update set field_type =
@@ -192,11 +256,16 @@ final class StreamStore(xa: Transactor[IO]) extends TxStore(xa) {
                   else 'utf8' end
            where stream_field.field_type <> excluded.field_type"""
         )
-        ins.updateMany(inferred.toList.sortBy(_._1).map((n, t) => (streamId, n, t))) *>
-          sql"select name, field_type from stream_field where stream_id = $streamId and name = any(${names.toArray})".query[(
-            String,
-            String
-          )].to[List].map(_.toMap)
+        for {
+          existing <- sql"select name from stream_field where stream_id = $streamId".query[String].to[Set]
+          (known, fresh) = inferred.toList.sortBy(_._1).partition((n, _) => existing.contains(n))
+          kept = known ++ fresh.take(math.max(0, maxFields - existing.size))
+          names = kept.map(_._1)
+          _ <- ins.updateMany(kept.map((n, t) => (streamId, n, t)))
+          types <-
+            sql"select name, field_type from stream_field where stream_id = $streamId and name = any(${names.toArray})"
+              .query[(String, String)].to[List]
+        } yield types.toMap
       }
 
   // ---------------------------------------------------------------- ファイル
@@ -285,27 +354,29 @@ final class StreamStore(xa: Transactor[IO]) extends TxStore(xa) {
   /** 保持期間を過ぎたファイルに削除の印を付け、統計を引く。古いトレースの索引も消す。 */
   def expire(defaultRetention: Int, nowMicros: Long): IO[Int] = tx(
     for {
-      ss <- sql"select id, coalesce(retention_days, $defaultRetention) from stream".query[(UUID, Int)].to[List]
-      ns <- ss.traverse {
-        (id, days) =>
-          val limit = nowMicros - days.toLong * 86400L * 1000000L
-          for {
-            gone <-
-              sql"""update data_file set deleted_at = now() where stream_id = $id and deleted_at is null and max_ts < $limit
-                        returning row_count, size_bytes""".query[(Long, Long)].to[List]
-            _ <- if gone.isEmpty then 0.pure[ConnectionIO]
-            else
-              sql"""update stream set doc_count = greatest(0, doc_count - ${gone.map(_._1).sum}),
-                            stored_bytes = greatest(0, stored_bytes - ${gone.map(
-                  _._2
-                ).sum}), file_count = greatest(0, file_count - ${gone.size.toLong}),
-                            min_ts = (select min(min_ts) from data_file where stream_id = $id and deleted_at is null)
-                          where id = $id""".update.run
-            _ <- sql"delete from trace_index where stream_id = $id and max_ts < $limit".update.run
-          } yield gone.size
-      }
+      // 全ストリームの期限切れのファイルに 1 文で印を付け、ストリームの統計から引く（ストリームごとに文を流さない）
+      gone <- sql"""with gone as (
+                      update data_file f set deleted_at = now() from stream s
+                      where f.stream_id = s.id and f.deleted_at is null
+                        and f.max_ts < $nowMicros - coalesce(s.retention_days, $defaultRetention)::bigint * 86400000000
+                      returning f.stream_id, f.row_count, f.size_bytes),
+                    sums as (select stream_id, sum(row_count)::bigint r, sum(size_bytes)::bigint b, count(*)::bigint n
+                             from gone group by stream_id)
+                    update stream s set doc_count = greatest(0, s.doc_count - sums.r),
+                      stored_bytes = greatest(0, s.stored_bytes - sums.b), file_count = greatest(0, s.file_count - sums.n)
+                    from sums where s.id = sums.stream_id
+                    returning s.id, sums.n""".query[(UUID, Long)].to[List]
+      ids = gone.map(_._1).toArray
+      // 最も古い時刻は、印を付けた後の残りから（同じ文の中では印を付ける前の行が見えるので、文を分ける）
+      _ <- if ids.isEmpty then 0.pure[ConnectionIO]
+      else
+        sql"""update stream s set min_ts = (select min(min_ts) from data_file d where d.stream_id = s.id and d.deleted_at is null)
+              where s.id = any($ids)""".update.run
+      _ <- sql"""delete from trace_index t using stream s
+                 where t.stream_id = s.id and t.max_ts < $nowMicros - coalesce(s.retention_days, $defaultRetention)::bigint * 86400000000"""
+        .update.run
       _ <- sql"delete from ingest_stat where day < current_date - 400".update.run
-    } yield ns.sum
+    } yield gone.map(_._2).sum.toInt
   )
 
   /** 削除の印を付けてから graceSeconds たったファイル（S3 から消してから forget で行を消す）。 */
@@ -359,6 +430,14 @@ final class StreamStore(xa: Transactor[IO]) extends TxStore(xa) {
             TraceSummaryDto(id, names.getOrElse(sid, ""), svc, n, st, d, sc, ec, ss)
           ).to[List]
       }
+
+  /** 1 つのトレースの要約（ストリームとトレース ID で引く）。 */
+  def traceSummary(streamId: UUID, traceId: String): IO[Option[TraceSummaryDto]] = tx(
+    sql"""select trace_id, root_service, root_name, min_ts, max_ts - min_ts, span_count, error_count, services
+          from trace_index where stream_id = $streamId and trace_id = $traceId"""
+      .query[(String, String, String, Long, Long, Int, Int, List[String])]
+      .map((id, svc, n, st, d, sc, ec, ss) => TraceSummaryDto(id, "", svc, n, st, d, sc, ec, ss)).option
+  )
 
   /** トレース ID から、ストリームと時間の範囲。 */
   def findTrace(traceId: String): IO[List[(UUID, Long, Long)]] =
@@ -434,20 +513,29 @@ final class StreamStore(xa: Transactor[IO]) extends TxStore(xa) {
       List[String]
     )].to[List])
 
-  /** ファイルに記録した値の一覧から、列の値（Prometheus のラベルの値の候補）。 */
-  def tagValues(streamType: String, column: String, limit: Int): IO[List[String]] = tx(
-    sql"""select distinct v from data_file f join stream s on s.id = f.stream_id, jsonb_array_elements_text(f.tags -> $column) v
-          where s.stream_type = $streamType and f.deleted_at is null order by v limit $limit""".query[String].to[List]
-  )
+  /**
+   * ファイルに記録した値の一覧から、列の値（Prometheus のラベルの値の候補）。
+   * hidden はその人が見られないストリーム（種類, 名前）。そのストリームのファイルの値は返さない。
+   */
+  def tagValues(streamType: String,
+                column: String,
+                limit: Int,
+                hidden: List[(String, String)] = Nil): IO[List[String]] =
+    cachedTags(("tagValues", streamType, column, limit, hidden.sorted))(tx(
+      sql"""select distinct v from data_file f join stream s on s.id = f.stream_id, jsonb_array_elements_text(f.tags -> $column) v
+            where s.stream_type = $streamType and f.deleted_at is null
+              and (s.stream_type || '/' || s.name) <> all(${StreamStore.keys(hidden)})
+            order by v limit $limit""".query[String].to[List]
+    ))
 
   /** メトリクスごとの送り元のサービス（書き出したファイルの service_name のタグ）。メトリクスの画面で、どのサービスのものかを出す。 */
-  def metricServices: IO[Map[String, List[String]]] = tx(
+  def metricServices: IO[Map[String, List[String]]] = cachedTags("metricServices")(tx(
     sql"""select s.name, v from data_file f join stream s on s.id = f.stream_id, jsonb_array_elements_text(f.tags -> 'service_name') v
           where s.stream_type = ${StreamType.Metrics} and f.deleted_at is null group by s.name, v""".query[(
       String,
       String
     )].to[List]
-  ).map(_.groupMap(_._1)(_._2).view.mapValues(_.sorted).toMap)
+  ).map(_.groupMap(_._1)(_._2).view.mapValues(_.sorted).toMap))
 
   /** 1つのストリームの列の値（書き出したファイルのタグ. 種類の少ない文字列の列だけ）. ダッシュボードの条件の値の候補に使う。 */
   def tagValuesOf(streamId: UUID, column: String, limit: Int): IO[List[String]] = tx(
@@ -459,16 +547,27 @@ final class StreamStore(xa: Transactor[IO]) extends TxStore(xa) {
    * データを送ってきたサービスの名前（ログ・メトリクス・トレースの書き出したファイルの service_name）。画面のサービスの絞り込みに使う。
    * hidden はその人が見られないストリーム（種類, 名前）。そのストリームにだけ出てくる名前は返さない。
    */
-  def serviceNames(hidden: List[(String, String)] = Nil): IO[List[String]] = tx(
-    sql"""select distinct v from data_file f join stream s on s.id = f.stream_id, jsonb_array_elements_text(f.tags -> 'service_name') v
-          where f.deleted_at is null and s.stream_type <> 'rum'
-            and (s.stream_type || '/' || s.name) <> all(${hidden.map((t, n) => s"$t/$n").toArray})
-          order by v limit 500""".query[String].to[List]
-  )
+  def serviceNames(hidden: List[(String, String)] = Nil): IO[List[String]] =
+    cachedTags(("serviceNames", hidden.sorted))(tx(
+      sql"""select distinct v from data_file f join stream s on s.id = f.stream_id, jsonb_array_elements_text(f.tags -> 'service_name') v
+            where f.deleted_at is null and s.stream_type <> 'rum'
+              and (s.stream_type || '/' || s.name) <> all(${StreamStore.keys(hidden)})
+            order by v limit 500""".query[String].to[List]
+    ))
 
-  /** その種類のすべてのストリームの列の名前。 */
-  def fieldNames(streamType: String): IO[List[String]] = tx(
-    sql"""select distinct f.name from stream_field f join stream s on s.id = f.stream_id where s.stream_type = $streamType order by 1"""
-      .query[String].to[List]
+  /** その種類のすべてのストリームの列の名前（hidden のストリームの列は除く）。 */
+  def fieldNames(streamType: String, hidden: List[(String, String)] = Nil): IO[List[String]] = tx(
+    sql"""select distinct f.name from stream_field f join stream s on s.id = f.stream_id
+          where s.stream_type = $streamType and (s.stream_type || '/' || s.name) <> all(${StreamStore.keys(hidden)})
+          order by 1""".query[String].to[List]
   )
+}
+
+object StreamStore {
+
+  /** タグの一覧（ラベルの値・サービス名）を覚えておく時間。 */
+  val TagCacheTtl: scala.concurrent.duration.FiniteDuration = scala.concurrent.duration.FiniteDuration(30, "seconds")
+
+  /** ストリーム（種類, 名前）を SQL で比べる形（種類/名前）に。 */
+  def keys(xs: List[(String, String)]): Array[String] = xs.map((t, n) => s"$t/$n").toArray
 }

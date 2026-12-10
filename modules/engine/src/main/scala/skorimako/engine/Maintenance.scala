@@ -117,14 +117,17 @@ final class Maintenance(store: StreamStore,
   /** 保持期間を過ぎたものに削除の印を付ける（S3 から消すのは purgeLoop）。 */
   def expire: IO[Int] = IO.realTime.map(_.toMicros).flatMap(store.expire(cfg.retentionDays, _))
 
-  /** 削除の印を付けてからしばらくたったファイルを、S3 から 1000 個まで消す。消した数。 */
-  def deleteMarked: IO[Int] =
-    store.deletedFiles(cfg.deleteGraceSeconds, 1000).flatMap { fs =>
-      fs.parTraverseN(16)((id, key) =>
+  /** 削除の印を付けてからしばらくたったファイルと、消したストリームのファイルを、S3 から 1000 個ずつまで消す。消した数。 */
+  def deleteMarked: IO[Int] = {
+    def remove[A](xs: List[(A, String)]): IO[List[A]] =
+      xs.parTraverseN(16)((id, key) =>
         (objects.delete(key) *> engine.forgetCached(key)).attempt.map(r => Option.when(r.isRight)(id))
-      )
-        .flatMap(ids => store.forget(ids.flatten).as(ids.flatten.size))
-    }
+      ).map(_.flatten)
+    for {
+      marked <- store.deletedFiles(cfg.deleteGraceSeconds, 1000).flatMap(remove).flatTap(store.forget)
+      trash <- store.trashed(1000).flatMap(ks => remove(ks.map(k => k -> k))).flatTap(store.forgetTrash)
+    } yield marked.size + trash.size
+  }
 
   def compactLoop: IO[Nothing] =
     Periodic.run(2.minutes, 5.minutes, ErrorCode.CompactionFailed)(

@@ -2,7 +2,6 @@ package skorimako.api
 
 import cats.effect.*
 import cats.syntax.all.*
-import cats.effect.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
 import org.http4s.*
@@ -20,7 +19,6 @@ final class DataRoutes(streams: StreamStore,
                        engine: QueryEngine,
                        ingester: Ingester,
                        transform: Transform,
-                       objects: skorimako.storage.ObjectStore,
                        users: UserStore,
                        val sessions: SessionAuth,
                        cfg: ApiConfig) extends RouteSupport {
@@ -154,10 +152,8 @@ final class DataRoutes(streams: StreamStore,
   private def deleteStream(req: Request[IO], t: String, name: String): IO[Response[IO]] =
     admin(req)(s =>
       withStream(s, t, name)(st =>
-        // 行と一緒に S3 のファイルも消す（失敗したものは残る。検索からは見えなくなる）
-        streams.delete(st.id).flatMap(keys =>
-          keys.parTraverseN(8)(k => objects.delete(k).attempt *> engine.forgetCached(k)).as(keys.size)
-        ).flatMap { n =>
+        // S3 のファイルは片付け（purgeLoop）が消す（失敗しても消し直す。検索からはすぐに見えなくなる）
+        streams.delete(st.id).flatMap { n =>
           audit(users, s, "stream.delete", Some(s"$t/$name"), Json.obj("files" -> n.asJson)) *> NoContent()
         }
       )
@@ -266,10 +262,10 @@ final class DataRoutes(streams: StreamStore,
 
   private val acl = engine.acl
 
-  /** 見られるストリームだけ（見られなければ 404）。 */
   /** アラートのルールの閲覧権限（ホームの発生中のルールと履歴を、見られるものに絞る）。 */
   private val alertAccess = new AlertAccess(alerts, engine)
 
+  /** 見られるストリームだけ（見られなければ 404）。 */
   private def withStream(s: AuthSession, t: String, name: String)(f: StreamRow => IO[Response[IO]]): IO[Response[IO]] =
     streams.find(t, name).flatMap {
       case None => err(ErrorCode.StreamNotFound)

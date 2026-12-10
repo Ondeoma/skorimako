@@ -16,7 +16,7 @@ trait RouteSupport extends RouteHelpers {
 
   protected def bodyInvalid: sbirds.shared.ErrorCode = ErrorCode.RequestBodyInvalid
 
-  // 本文の読み取りの途中のエラー（大きすぎる本文を含む）は、これまでどおり RequestBodyInvalid（400）にする
+  // 本文の読み取りの途中のエラー（大きすぎる本文を含む）は RequestBodyInvalid（400）にする（画面・MCP は本文の誤りとして同じに扱う）
   override protected def bodyKeepsAppError: Boolean = false
 
   /** エラーの応答（コード付きでログに出る）. detail を省くとコードの既定の文言. */

@@ -24,7 +24,11 @@ final case class IngestConfig(
   flushInterval: FiniteDuration = 10.seconds,
   flushRows: Int = 200000, // 1つのストリームにこれだけたまったら早めに書き出す
   maxBufferedRows: Long = 2000000, // これを超えたら受け付けない（503。送り手が再送する）
-  walSync: Boolean = false // 書くたびに fsync する（遅いが、OS ごと落ちても失わない）
+  walSync: Boolean = false, // 書くたびに fsync する（遅いが、OS ごと落ちても失わない）
+  maxBufferedBytes: Long = 512L * 1024 * 1024, // ためた行のメモリの目安の上限（超えたら 503）
+  maxStreamFields: Int = 1000, // 1つのストリームの列の数の上限（超えた新しい列は捨てる）
+  maxValueChars: Int = 65536, // 文字列の値の長さの上限（超えた分は切る）
+  maxFutureMicros: Long = 24L * 3600 * 1000000 // これより先の時刻は受けた時刻にする（期限で消えないファイルを作らせない）
 )
 
 /** 1回の書き出しの結果。 */
@@ -48,6 +52,7 @@ final class Ingester private (cfg: IngestConfig,
   private val buffers = mutable.LinkedHashMap.empty[Key, mutable.ArrayBuffer[Row]]
   private val metas = mutable.Map.empty[String, MetricMeta]
   private var buffered = 0L
+  private var bufferedBytes = 0L
   private var since = System.nanoTime()
   private var segment: Path = null
   private var writer: BufferedWriter = null
@@ -90,37 +95,43 @@ final class Ingester private (cfg: IngestConfig,
     val b = buffers.getOrElseUpdate((streamType, stream), mutable.ArrayBuffer.empty)
     b ++= rows
     buffered += rows.size
+    bufferedBytes += rows.iterator.map(Ingester.approxBytes).sum
   }
 
   /** 登録済みのストリーム（書き出す前でも名前で検索できるよう、初めて受けたときに登録する）。 */
   private val known = java.util.concurrent.ConcurrentHashMap.newKeySet[(String, String)]()
 
-  private def register(streamType: String, names: Iterable[String]): IO[Unit] =
-    names.toList.filterNot(n => known.contains((streamType, n))).traverse_(n =>
-      store.ensure(streamType, n).flatMap(_ => IO(known.add((streamType, n)))).void
-    )
+  private def register(streamType: String, names: Iterable[String]): IO[Unit] = {
+    val fresh = names.toList.filterNot(n => known.contains((streamType, n)))
+    // 初めての名前（メトリクスを初めて受けるときは数百）を 1 文で登録する
+    IO.whenA(fresh.nonEmpty)(store.ensureAll(streamType, fresh) *> IO(fresh.foreach(n => known.add((streamType, n)))))
+  }
 
-  /** 受けた行を加える。たまりすぎていたら Left（503 で断る）。 */
-  def ingest(streamType: String, batch: Batch): IO[Either[String, Int]] =
-    if batch.rows.isEmpty then IO.pure(Right(0))
+  /** 受けた行を加える（時刻と値の長さを整える）。たまりすぎていたら Left（503 で断る）。 */
+  def ingest(streamType: String, received: Batch): IO[Either[String, Int]] =
+    if received.rows.isEmpty then IO.pure(Right(0))
     else
-      register(streamType, batch.rows.keys) *> mutex.lock.surround(IO.blocking {
-        if buffered + batch.size > cfg.maxBufferedRows then Left("取り込みが混み合っています。しばらくしてから送り直してください")
-        else {
-          batch.rows.foreach {
-            (stream, rows) =>
-              if rows.nonEmpty then {
-                walWrite(streamType, stream, rows, batch.meta.get(stream))
-                addLocal(streamType, stream, rows)
-              }
+      IO.realTime.map(_.toMicros).flatMap { now =>
+        val batch = received.copy(rows = received.rows.view.mapValues(Ingester.sanitize(_, now, cfg)).toMap)
+        register(streamType, batch.rows.keys) *> mutex.lock.surround(IO.blocking {
+          if buffered + batch.size > cfg.maxBufferedRows || bufferedBytes > cfg.maxBufferedBytes then
+            Left("取り込みが混み合っています。しばらくしてから送り直してください")
+          else {
+            batch.rows.foreach {
+              (stream, rows) =>
+                if rows.nonEmpty then {
+                  walWrite(streamType, stream, rows, batch.meta.get(stream))
+                  addLocal(streamType, stream, rows)
+                }
+            }
+            batch.meta.foreach((s, m) => metas((streamType, s).toString) = m)
+            walFlush()
+            stats.inc("skorimako_ingested_rows_total", Map("type" -> streamType), batch.size)
+            stats.set("skorimako_buffered_rows", Map.empty, buffered)
+            Right(batch.size)
           }
-          batch.meta.foreach((s, m) => metas((streamType, s).toString) = m)
-          walFlush()
-          stats.inc("skorimako_ingested_rows_total", Map("type" -> streamType), batch.size)
-          stats.set("skorimako_buffered_rows", Map.empty, buffered)
-          Right(batch.size)
-        }
-      })
+        })
+      }
 
   /** 書き出す前の行（検索に出すため）。names のストリームの、時刻が範囲に入るもの。 */
   def snapshot(streamType: String, names: Set[String], start: Long, end: Long): IO[Map[String, Vector[Row]]] =
@@ -161,7 +172,7 @@ final class Ingester private (cfg: IngestConfig,
         val t = buffers.toList.map((k, v) => k -> v.toVector)
         val m = metas.toMap
         val old = segment
-        buffers.clear(); metas.clear(); buffered = 0; since = System.nanoTime()
+        buffers.clear(); metas.clear(); buffered = 0; bufferedBytes = 0; since = System.nanoTime()
         writer.close()
         openSegment()
         (t, m, old)
@@ -196,7 +207,8 @@ final class Ingester private (cfg: IngestConfig,
             a.updated(k, a.get(k).fold(v.fieldType)(FieldTypes.widen(_, v.fieldType)))
           }
       }
-      types <- store.mergeFields(st.id, inferred - Columns.Timestamp)
+      // 列の数には上限がある（超えた新しい列は登録されず、Parquet にも書かない）
+      types <- store.mergeFields(st.id, inferred - Columns.Timestamp, cfg.maxStreamFields)
       _ <- meta.traverse_(m => store.setMetricMeta(st.id, m.description, m.unit, m.metricType))
       minTs = rows.iterator.map(_.ts).min
       maxTs = rows.iterator.map(_.ts).max
@@ -262,6 +274,42 @@ final class Ingester private (cfg: IngestConfig,
 }
 
 object Ingester {
+
+  /** 1行のメモリの目安（バイト。ためすぎを防ぐためのおおよその値）。 */
+  def approxBytes(r: Row): Long =
+    r.fields.foldLeft(64L) { case (acc, (k, v)) =>
+      acc + 48 + 2L * k.length +
+        (v match {
+          case Value.Str(x) => 40 + 2L * x.length
+          case _ => 16
+        })
+    }
+
+  /**
+   * 受けた行を整える: 先の時刻（maxFutureMicros より先）は受けた時刻にし、長すぎる文字列は切る。
+   * 直すところがない行（ほとんど）は、そのまま使う.
+   */
+  def sanitize(rows: Vector[Row], now: Long, cfg: IngestConfig): Vector[Row] = {
+    def long(v: Value): Boolean = v match {
+      case Value.Str(x) => x.length > cfg.maxValueChars
+      case _ => false
+    }
+    rows.map { r =>
+      val future = r.ts > now + cfg.maxFutureMicros
+      val tooLong = r.fields.valuesIterator.exists(long)
+      if !future && !tooLong then r
+      else
+        Row(
+          if future then now else r.ts,
+          if !tooLong then r.fields
+          else
+            r.fields.view.mapValues {
+              case Value.Str(x) if x.length > cfg.maxValueChars => Value.Str(x.take(cfg.maxValueChars))
+              case v => v
+            }.toMap
+        )
+    }
+  }
 
   def create(cfg: IngestConfig,
              duck: DuckConfig,

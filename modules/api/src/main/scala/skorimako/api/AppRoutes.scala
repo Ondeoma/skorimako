@@ -52,21 +52,33 @@ final class AppRoutes(apps: AppStore, streams: StreamStore, users: UserStore, va
       body[DashboardReq](req)(r =>
         dashOk(r) match {
           case Left(e) => err(ErrorCode.InvalidInput, e)
-          case Right(v) => apps.updateDashboard(id, v).flatMap {
-              case false => err(ErrorCode.DashboardNotFound)
-              case true => audit(users, s, "dashboard.update", Some(id.toString)) *> apps.dashboard(id).flatMap(Ok(_))
-            }
+          case Right(v) => withOwnDashboard(s, id)(
+              apps.updateDashboard(id, v).flatMap {
+                case false => err(ErrorCode.DashboardNotFound)
+                case true => audit(users, s, "dashboard.update", Some(id.toString)) *> apps.dashboard(id).flatMap(Ok(_))
+              }
+            )
         }
       )
     )
 
   private def deleteDashboard(req: Request[IO], id: UUID): IO[Response[IO]] =
     authed(req)(s =>
-      apps.deleteDashboard(id).flatMap {
-        case false => err(ErrorCode.DashboardNotFound)
-        case true => audit(users, s, "dashboard.delete", Some(id.toString)) *> NoContent()
-      }
+      withOwnDashboard(s, id)(
+        apps.deleteDashboard(id).flatMap {
+          case false => err(ErrorCode.DashboardNotFound)
+          case true => audit(users, s, "dashboard.delete", Some(id.toString)) *> NoContent()
+        }
+      )
     )
+
+  /** ダッシュボードを変えられるのは、作った人と管理者だけ（見るのはログインした全員）。 */
+  private def withOwnDashboard(s: AuthSession, id: UUID)(f: => IO[Response[IO]]): IO[Response[IO]] =
+    apps.dashboard(id).flatMap {
+      case None => err(ErrorCode.DashboardNotFound)
+      case Some(d) if !s.canAdmin && !d.createdBy.exists(_.id == s.user.id) => err(ErrorCode.DashboardEditNotAllowed)
+      case Some(_) => f
+    }
 
   private def getRumApps(req: Request[IO]): IO[Response[IO]] =
     authed(req)(_ => apps.rumApps.flatMap(Ok(_)))
@@ -107,52 +119,11 @@ final class AppRoutes(apps: AppStore, streams: StreamStore, users: UserStore, va
       }
     )
 
-  /** RUM のストリームに、SDK が送る列を先に登録しておく（まだ送られていない列も画面の集計で使えるように）。 */
-  private val rumFields: Map[String, String] =
-    (List(
-      "event_type",
-      "app",
-      "session_id",
-      "view_id",
-      "url",
-      "path",
-      "referrer",
-      "title",
-      "viewport",
-      "language",
-      "user_agent",
-      "browser",
-      "browser_version",
-      "os",
-      "device",
-      "user_id",
-      "message",
-      "error_type",
-      "source",
-      "stack",
-      "request_url",
-      "method",
-      "name",
-      "navigation_type"
-    )
-      .map(_ -> FieldType.Utf8) ++
-      List(
-        "lcp",
-        "fcp",
-        "inp",
-        "ttfb",
-        "load_time",
-        "dom_content_loaded",
-        "duration",
-        "status",
-        "line",
-        "column",
-        "transfer_size"
-      ).map(_ -> FieldType.Int64) ++
-      List("cls" -> FieldType.Float64)).toMap
-
+  /** RUM のストリームに、SDK が送る列を先に登録しておく。 */
   private def prepareRum(stream: String): IO[Unit] =
-    streams.ensure(StreamType.Rum, stream).flatMap(st => streams.mergeFields(st.id, rumFields)).void
+    streams.ensure(StreamType.Rum, stream).flatMap(st =>
+      streams.mergeFields(st.id, skorimako.engine.JsonRows.RumFields)
+    ).void
 
   private def dashOk(r: DashboardReq): Either[String, DashboardReq] =
     for {

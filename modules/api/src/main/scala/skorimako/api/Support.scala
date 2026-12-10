@@ -18,8 +18,13 @@ final case class ApiConfig(
   flushSeconds: Int = 10,
   maxIngestBytes: Long = 32L * 1024 * 1024, // 送られてくる本文（圧縮したまま）の上限
   maxInflatedBytes: Long = 256L * 1024 * 1024, // 展開した後の上限
-  maxIngestRows: Int = 100000, // JSON・RUM の1回の行数の上限
-  webhookDenyPrivate: Boolean = false,
+  maxIngestRows: Int = 100000, // JSON の1回の行数の上限
+  maxRumBytes: Long = 256L * 1024, // RUM（だれでも送れる）の本文の上限
+  maxRumInflatedBytes: Long = 1024L * 1024, // RUM の展開した後の上限
+  maxRumEvents: Int = 200, // RUM の1回のイベントの数の上限
+  rumPerMinute: Int = RateLimit.DefaultRumPerMinute, // RUM の IP ごとの1分あたりの回数（0 で制限しない）
+  // 利用者が決めた通知先へつなぐときの決まり（SSRF の対策）. 既定は社内のネットワークまでで、loopback・リンクローカル（メタデータ）は断る
+  webhookPolicy: sbirds.net.NetGuard.Policy = sbirds.net.NetGuard.Policy(sbirds.net.NetGuard.Allow.Private),
   version: String = "0.1.0",
   oauthClients: List[OAuthClient] = Nil,
   stui: Option[LinkService] = None,

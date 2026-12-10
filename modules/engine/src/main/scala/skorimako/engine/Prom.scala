@@ -45,7 +45,34 @@ object Prom {
 
   private def dropName(l: Labels): Labels = l - NameLabel
 
-  final class Evaluator(data: Map[Expr.Selector, List[Series]]) {
+  /**
+   * 評価の上限. deadline は System.nanoTime の締め切り、maxSteps は評価の手間（式の節を評価した回数と、そのとき見た系列の数の合計）、
+   * maxSubqueryPoints はサブクエリ 1 つの評価の時刻の数. データを 1 行も読まない式（vector(1)[10y:1ms] など）でもメモリと CPU を使い切らせない.
+   */
+  final case class Limits(deadline: Long = Long.MaxValue,
+                          maxSteps: Long = 50000000L,
+                          maxSubqueryPoints: Long = 11000)
+
+  object Limits {
+
+    /** 今から timeoutNanos の間。 */
+    def within(timeoutNanos: Long): Limits = Limits(deadline = System.nanoTime() + timeoutNanos)
+  }
+
+  final class Evaluator(data: Map[Expr.Selector, List[Series]], limits: Limits = Limits()) {
+
+    private var steps = 0L
+    private var checked = 0L
+
+    /** 手間を数え、上限か締め切りを過ぎていたら QueryError で止める。 */
+    def tick(n: Long): Unit = {
+      steps += n
+      if steps > limits.maxSteps then throw QueryError("式の評価の手間が多すぎます。時間の範囲・step・サブクエリを小さくしてください")
+      if steps - checked >= 1024 then {
+        checked = steps
+        if System.nanoTime() > limits.deadline then throw QueryError("PromQL の評価が時間内に終わりませんでした。時間の範囲を狭めてください")
+      }
+    }
 
     private def window(s: Series, from: Long, to: Long): (Array[Long], Array[Double]) = {
       // (from, to] の点
@@ -56,7 +83,9 @@ object Prom {
       (s.ts.slice(a, b), s.vs.slice(a, b))
     }
 
-    def eval(e: Expr, t: Long): V = e match {
+    def eval(e: Expr, t: Long): V = { tick(1); eval0(e, t) }
+
+    private def eval0(e: Expr, t: Long): V = e match {
       case Expr.Num(v) => V.Scalar(v)
       case Expr.Str(s) => V.Str(s)
       case Expr.Paren(x) => eval(x, t)
@@ -68,6 +97,7 @@ object Prom {
       case s: Expr.Selector =>
         val at = t - s.offset
         val ss = data.getOrElse(s.copy(range = None, offset = 0), Nil)
+        tick(ss.size)
         s.range match {
           case None =>
             V.Instant(ss.flatMap { x =>
@@ -80,6 +110,9 @@ object Prom {
         }
       case Expr.Subquery(x, r, st) =>
         val step = st.getOrElse(60000L)
+        if step <= 0 then throw QueryError("サブクエリの刻みは正の値にしてください")
+        if t / step - (t - r) / step > limits.maxSubqueryPoints then
+          throw QueryError(s"サブクエリの点が多すぎます（${limits.maxSubqueryPoints} まで）。刻みを大きくしてください")
         val ts = ((t - r) / step + 1 to t / step).map(_ * step).toVector
         val acc = mutable.LinkedHashMap.empty[Labels, mutable.ArrayBuffer[(Long, Double)]]
         ts.foreach(tt =>
@@ -424,8 +457,13 @@ object Prom {
   // ---------------------------------------------------------------- 実行
 
   /** 範囲の問い合わせ（start・end・step はミリ秒）。 */
-  def range(e: Expr, data: Map[Expr.Selector, List[Series]], start: Long, end: Long, step: Long): Result = {
-    val ev = new Evaluator(data)
+  def range(e: Expr,
+            data: Map[Expr.Selector, List[Series]],
+            start: Long,
+            end: Long,
+            step: Long,
+            limits: Limits = Limits()): Result = {
+    val ev = new Evaluator(data, limits)
     val acc = mutable.LinkedHashMap.empty[Labels, mutable.ArrayBuffer[(Long, Double)]]
     var t = start
     while t <= end do {
@@ -442,8 +480,8 @@ object Prom {
   }
 
   /** 時刻 t の問い合わせ。 */
-  def instant(e: Expr, data: Map[Expr.Selector, List[Series]], t: Long): Result =
-    new Evaluator(data).eval(e, t) match {
+  def instant(e: Expr, data: Map[Expr.Selector, List[Series]], t: Long, limits: Limits = Limits()): Result =
+    new Evaluator(data, limits).eval(e, t) match {
       case V.Instant(xs) => Result.Vec(t, xs)
       case V.Scalar(v) => Result.Scal(t, v)
       case V.Str(s) => Result.Strg(t, s)

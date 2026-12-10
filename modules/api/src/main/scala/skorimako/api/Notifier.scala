@@ -55,9 +55,11 @@ final class Notifier(http: Client[IO],
                      stats: Stats,
                      mailer: Option[sbirds.mail.Mailer]) {
 
-  /** 通知先が内部のネットワークでないか（WEBHOOK_DENY_PRIVATE=true のときだけ確かめる。stui は社内に置くことが多いため既定では許す）。 */
-  def allowedHost(url: String): IO[Boolean] =
-    if !cfg.webhookDenyPrivate then IO.pure(true) else NetGuard.isAllowed(url, NetGuard.Policy.publicOnly)
+  /**
+   * 通知先へつないでよいか（cfg.webhookPolicy: 既定は社内のネットワークまで許し、loopback・リンクローカル（メタデータ）は断る。
+   * WEBHOOK_DENY_PRIVATE=true なら外のアドレスだけ）。
+   */
+  def allowedHost(url: String): IO[Boolean] = NetGuard.isAllowed(url, cfg.webhookPolicy)
 
   /** メールの件名と本文（プレーンテキスト）。 */
   def mail(n: Notice): (String, String) =

@@ -9,6 +9,7 @@ import sbirds.shared.AppError
 
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import scala.concurrent.duration.*
 import scala.util.matching.Regex
 
 /**
@@ -36,7 +37,7 @@ final class Transform private (store: StreamStore,
     } yield ()
 
   def loop: IO[Nothing] =
-    (IO.sleep(Acl.refresh) *>
+    (IO.sleep(Transform.Refresh) *>
       reload.handleErrorWith(e => sbirds.observe.Log.report(ErrorCode.IngestRulesReloadFailed, e.toString, e))).foreverM
 
   /** ルールを当て、上限を確かめる。 */
@@ -75,6 +76,9 @@ final class Transform private (store: StreamStore,
 }
 
 object Transform {
+
+  /** ルールと上限を読み直す間隔。 */
+  val Refresh: FiniteDuration = 30.seconds
 
   /** 当てる処理（None は行を捨てる）。 */
   final case class Compiled(run: Row => Option[Row])

@@ -14,7 +14,9 @@ object PromWrite {
   def decompress(body: Array[Byte]): Either[String, Array[Byte]] =
     scala.util.Try {
       val len = io.airlift.compress.snappy.SnappyDecompressor.getUncompressedLength(body, 0)
-      if len > 256 * 1024 * 1024 then throw new IllegalArgumentException("too large")
+      // 先頭の長さは送り手が自由に書けるので、snappy で縮められる割合（1 バイトから 32 バイト未満）を超えるものは断る
+      if len < 0 || len > 256 * 1024 * 1024 || len.toLong > body.length.toLong * 32 + 64 then
+        throw new IllegalArgumentException("too large")
       val out = new Array[Byte](len)
       val n = new io.airlift.compress.snappy.SnappyDecompressor().decompress(body, 0, body.length, out, 0, len)
       if n == len then out else java.util.Arrays.copyOf(out, n)

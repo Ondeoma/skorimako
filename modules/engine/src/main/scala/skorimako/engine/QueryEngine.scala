@@ -25,9 +25,6 @@ final case class QueryConfig(
   maxRows: Int = 10000 // 1回の検索で返す行の上限
 )
 
-/** 検索の失敗（利用者に見せる文言）。 */
-final case class QueryError(message: String) extends Exception(message)
-
 /** 書き出す前の行（このノードとほかのノードのバッファ）を集める。(種類, ストリーム名, 始まり, 終わり) → ストリーム名ごとの行。 */
 type LiveRows = (String, Set[String], Long, Long) => IO[Map[String, Vector[Row]]]
 
@@ -75,8 +72,11 @@ final class QueryEngine(store: StreamStore,
     for {
       // 見られないストリームは、ないものと同じ（空のビュー）にする
       seen <- acl.filter(v, streamType, names)(identity)
-      rows <- names.traverse(n => (if seen.contains(n) then store.find(streamType, n) else IO.pure(None)).map(n -> _))
+      // ストリームと列は、名前の数によらず 1 文ずつで読む
+      known <- store.findMany(streamType, seen).map(_.map(r => r.name -> r).toMap)
+      rows = names.map(n => n -> known.get(n))
       found = rows.collect { case (n, Some(r)) => n -> r }
+      fieldsById <- store.fieldsOf(found.map(_._2.id))
       all <- store.filesFor(found.map(_._2.id), start, end)
       files = all.filter(f => Prune.keep(f.tags, prune))
       _ = stats.inc("skorimako_query_files_pruned_total", Map.empty, (all.size - files.size).toDouble)
@@ -84,22 +84,21 @@ final class QueryEngine(store: StreamStore,
       buf <- live.get.flatMap(_(streamType, seen.toSet, start, end)).handleError(_ => Map.empty)
       vs <- rows.traverse {
         (n, r) =>
-          r.traverse(x => store.fields(x.id)).map(_.getOrElse(Nil)).flatMap { fs =>
-            val parquet = local.collect { case (f, Some(p)) if r.exists(_.id == f.streamId) => p }
-            buf.get(n).filter(_.nonEmpty) match {
-              case None => IO.pure((DuckSession.View(n, parquet, fs), None))
-              case Some(liveRows) =>
-                // 書き出す前の行は、まだ登録していない列を含むことがある
-                val inferred = liveRows.foldLeft(fs.map(f => f.name -> f.fieldType).toMap) {
-                  (acc, row) =>
-                    row.fields.foldLeft(acc) { case (a, (k, v)) =>
-                      a.updated(k, a.get(k).fold(v.fieldType)(FieldTypes.widen(_, v.fieldType)))
-                    }
-                } - Columns.Timestamp
-                val p = liveDir.resolve(UUID.randomUUID().toString + ".parquet")
-                IO.blocking { Files.createDirectories(liveDir); Duck.writeParquet(duck, liveRows, inferred, p) }
-                  .as((DuckSession.View(n, parquet :+ p, inferred.toList.map(FieldDto(_, _)).sortBy(_.name)), Some(p)))
-            }
+          val fs = r.flatMap(x => fieldsById.get(x.id)).getOrElse(Nil)
+          val parquet = local.collect { case (f, Some(p)) if r.exists(_.id == f.streamId) => p }
+          buf.get(n).filter(_.nonEmpty) match {
+            case None => IO.pure((DuckSession.View(n, parquet, fs), None))
+            case Some(liveRows) =>
+              // 書き出す前の行は、まだ登録していない列を含むことがある
+              val inferred = liveRows.foldLeft(fs.map(f => f.name -> f.fieldType).toMap) {
+                (acc, row) =>
+                  row.fields.foldLeft(acc) { case (a, (k, v)) =>
+                    a.updated(k, a.get(k).fold(v.fieldType)(FieldTypes.widen(_, v.fieldType)))
+                  }
+              } - Columns.Timestamp
+              val p = liveDir.resolve(UUID.randomUUID().toString + ".parquet")
+              IO.blocking { Files.createDirectories(liveDir); Duck.writeParquet(duck, liveRows, inferred, p) }
+                .as((DuckSession.View(n, parquet :+ p, inferred.toList.map(FieldDto(_, _)).sortBy(_.name)), Some(p)))
           }
       }
     } yield (vs.map(_._1), files.size, files.map(_.size).sum, vs.flatMap(_._2))
@@ -124,6 +123,27 @@ final class QueryEngine(store: StreamStore,
           }
         )
       ).flatMap(_.permit)
+  }
+
+  /**
+   * PromQL の式を評価する（読んだデータ data に対して。検索と同じ同時実行の枠に入れ、cfg.timeout で打ち切る）。
+   * step が 0 なら時刻 end の問い合わせ。利用者の誤り（QueryError）は Left の文言、予期しない失敗はログに出して Left.
+   */
+  def promEval(v: Viewer,
+               expr: PromQL.Expr,
+               data: Map[PromQL.Expr.Selector, List[Prom.Series]],
+               start: Long,
+               end: Long,
+               stepMs: Long): IO[Either[String, Prom.Result]] = (userSlot(v) *> sem.permit).use { _ =>
+    IO.blocking {
+      val limits = Prom.Limits.within(cfg.timeout.toNanos)
+      if stepMs > 0 then Prom.range(expr, data, start, end, stepMs, limits) else Prom.instant(expr, data, end, limits)
+    }.attempt.flatMap {
+      case Right(r) => IO.pure(Right(r))
+      case Left(e: QueryError) => IO.pure(Left(e.message))
+      // 予期しない失敗の中身はログにだけ出す
+      case Left(e) => QueryEngine.internal(ErrorCode.PromEvalFailed, e).map(Left(_))
+    }
   }
 
   /**
@@ -170,9 +190,19 @@ final class QueryEngine(store: StreamStore,
 
   /** SQL が参照しているストリーム（その種類の既存のストリームの名前と一致するもの）を、見られるものと見られないものに分ける。 */
   private def split(v: Viewer, streamType: String, names: Set[String]): IO[(List[String], List[String])] =
-    store.names(streamType).map(_.filter(n => names.contains(n) || names.contains(n.toLowerCase))).flatMap(ns =>
-      acl.filter(v, streamType, ns)(identity).map(ok => (ok, ns.filterNot(ok.contains)))
-    )
+    store.names(streamType).flatMap(splitAmong(v, streamType, _, names))
+
+  /** split の、ストリームの名前の一覧（existing）を先に読んである形（ルールをまとめて確かめるとき、一覧を 1 回だけ読む）。 */
+  private def splitAmong(v: Viewer,
+                         streamType: String,
+                         existing: List[String],
+                         names: Set[String]): IO[(List[String], List[String])] = {
+    val ns = existing.filter(n => names.contains(n) || names.contains(n.toLowerCase))
+    acl.filter(v, streamType, ns)(identity).map(ok => (ok, ns.filterNot(ok.contains)))
+  }
+
+  /** その種類のストリームの名前の一覧。 */
+  def streamNames(streamType: String): IO[List[String]] = store.names(streamType)
 
   /**
    * SQL が参照しているストリームのうち、見られるもの。
@@ -184,6 +214,10 @@ final class QueryEngine(store: StreamStore,
   /** SQL が参照しているストリームを、すべて見られるか（アラートのルールを保存するときに確かめる）。 */
   def allVisible(v: Viewer, streamType: String, names: Set[String]): IO[Boolean] =
     split(v, streamType, names).map(_._2.isEmpty)
+
+  /** allVisible の、ストリームの名前の一覧（existing）を先に読んである形。 */
+  def allVisibleAmong(v: Viewer, streamType: String, existing: List[String], names: Set[String]): IO[Boolean] =
+    splitAmong(v, streamType, existing, names).map(_._2.isEmpty)
 
   /** その人が見られるストリーム。見られないものは、ないものと区別しない（None）。 */
   private def visibleStream(v: Viewer, streamType: String, name: String): IO[Option[StreamRow]] =
@@ -241,16 +275,13 @@ final class QueryEngine(store: StreamStore,
               )
               session(v, streamType, List(stream), r.start, r.end, Prune.constraints(r.where)) { s =>
                 val list = s.query(q.list, limit)
-                val total = s.query(
-                  q.count,
-                  1
-                ).rows.headOption.flatMap(_.headOption).flatMap(_.asNumber).flatMap(_.toLong).getOrElse(0L)
                 val hist = s.query(q.histogram, 100000).rows.flatMap {
                   case t :: c :: Nil =>
                     (t.asNumber.flatMap(_.toLong), c.asNumber.flatMap(_.toLong)).mapN(BucketDto(_, _))
                   case _ => None
                 }
-                (list, total, hist)
+                // 全体の件数は、時間ごとの件数の合計（同じファイルをもう一度読まない）
+                (list, hist.map(_.count).sum, hist)
               }.map(_.map { case ((list, total, hist), n, b) =>
                 LogSearchDto(list.copy(scannedFiles = n, scannedBytes = b), total, hist, bucket, q.list)
               })
@@ -486,33 +517,48 @@ final class QueryEngine(store: StreamStore,
 
   // ---------------------------------------------------------------- キャッシュの掃除
 
-  /** キャッシュが上限を超えていたら、使ったのが古いものから消す。 */
-  def cleanCache: IO[Long] = IO.blocking {
-    if !Files.exists(cfg.cacheDir) then 0L
-    else {
-      val files = Files.walk(cfg.cacheDir).iterator().asScala.filter(p => Files.isRegularFile(p)).toList
-        .flatMap(p => scala.util.Try((p, Files.size(p), Files.getLastModifiedTime(p).toMillis)).toOption)
-      val total = files.map(_._2).sum
-      stats.set("skorimako_cache_bytes", Map.empty, total)
+  /**
+   * キャッシュの掃除: 上限を超えていたら、使ったのが古いものから消す。
+   * ほかのノードが期限切れ・削除で消したファイル（DB にもうないキー）のキャッシュも消す（10分より古いもの）。
+   */
+  def cleanCache: IO[Long] =
+    IO.blocking {
+      if !Files.exists(cfg.cacheDir) then Nil
+      else
+        Files.walk(cfg.cacheDir).iterator().asScala.filter(p => Files.isRegularFile(p)).toList
+          .flatMap(p => scala.util.Try((p, Files.size(p), Files.getLastModifiedTime(p).toMillis)).toOption)
+    }.flatMap { files =>
+      val old = System.currentTimeMillis() - 600000
       // 書き出す前の行の一時ファイルが残っていたら消す（10分より古いもの）
-      files.filter((p, _, t) => p.startsWith(liveDir) && t < System.currentTimeMillis() - 600000).foreach((p, _, _) =>
-        scala.util.Try(Files.deleteIfExists(p))
-      )
-      if total <= cfg.cacheMaxBytes then 0L
-      else {
-        val target = (cfg.cacheMaxBytes * 0.8).toLong
-        var cur = total
-        var freed = 0L
-        files.sortBy(_._3).foreach {
-          (p, size, _) =>
-            if cur > target && scala.util.Try(Files.deleteIfExists(p)).getOrElse(false) then {
-              cur -= size; freed += size
+      val (live, cached) = files.partition(_._1.startsWith(liveDir))
+      val stale = live.filter(_._3 < old)
+      val candidates = cached.filter(_._3 < old)
+      def key(p: Path): String = cfg.cacheDir.relativize(p).iterator().asScala.mkString("/")
+      candidates.grouped(1000).toList.flatTraverse { g =>
+        store.liveKeys(g.map(f => key(f._1))).map(alive => g.filterNot(f => alive.contains(key(f._1))))
+      }.flatMap { orphans =>
+        IO.blocking {
+          (stale ++ orphans).foreach((p, _, _) => scala.util.Try(Files.deleteIfExists(p)))
+          val gone = (stale ++ orphans).map(_._1).toSet
+          val rest = files.filterNot(f => gone.contains(f._1))
+          val total = rest.map(_._2).sum
+          stats.set("skorimako_cache_bytes", Map.empty, total)
+          if total <= cfg.cacheMaxBytes then 0L
+          else {
+            val target = (cfg.cacheMaxBytes * 0.8).toLong
+            var cur = total
+            var freed = 0L
+            rest.sortBy(_._3).foreach {
+              (p, size, _) =>
+                if cur > target && scala.util.Try(Files.deleteIfExists(p)).getOrElse(false) then {
+                  cur -= size; freed += size
+                }
             }
+            freed
+          }
         }
-        freed
       }
     }
-  }
 
   def forgetCached(key: String): IO[Unit] = IO.blocking(Files.deleteIfExists(local(key))).void
 }

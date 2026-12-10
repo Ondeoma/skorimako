@@ -2,6 +2,7 @@ package skorimako.engine
 
 import io.circe.{Json, JsonObject}
 import skorimako.core.*
+import skorimako.shared.FieldType
 
 import java.time.{Instant, OffsetDateTime}
 import scala.collection.mutable
@@ -94,9 +95,79 @@ object JsonRows {
       )
   }
 
+  /** SDK（/rum.js）が送る列と型（RUM のストリームを作るときに先に登録する。まだ送られていない列も画面の集計で使えるように）。 */
+  val RumFields: Map[String, String] =
+    (List(
+      "event_type",
+      "app",
+      "session_id",
+      "view_id",
+      "url",
+      "path",
+      "referrer",
+      "title",
+      "viewport",
+      "language",
+      "user_agent",
+      "browser",
+      "browser_version",
+      "os",
+      "device",
+      "user_id",
+      "message",
+      "error_type",
+      "source",
+      "stack",
+      "request_url",
+      "method",
+      "name",
+      "navigation_type"
+    ).map(_ -> FieldType.Utf8) ++
+      List(
+        "lcp",
+        "fcp",
+        "inp",
+        "ttfb",
+        "load_time",
+        "dom_content_loaded",
+        "duration",
+        "status",
+        "line",
+        "column",
+        "transfer_size"
+      ).map(_ -> FieldType.Int64) ++
+      List("cls" -> FieldType.Float64)).toMap
+
+  /**
+   * RUM の入口はだれでも送れる（トークンはページに埋め込む公開の値）ので、列と値を絞る:
+   * SDK が送る列（RumFields）のほかは、1 つのイベントにつき RumExtraKeys 個・名前は RumKeyLength 文字まで（独自のイベントの属性・setContext）。
+   * 文字列は RumValueLength 文字（スタックは RumStackLength 文字）で切る.
+   */
+  val RumExtraKeys = 20
+  val RumKeyLength = 64
+  val RumValueLength = 2000
+  val RumStackLength = 8000
+
+  private def rumLimit(f: mutable.LinkedHashMap[String, Value]): Map[String, Value] = {
+    var extra = 0
+    f.iterator.flatMap { (k, v) =>
+      val known = RumFields.contains(k)
+      if !known && (k.length > RumKeyLength || extra >= RumExtraKeys) then None
+      else {
+        if !known then extra += 1
+        val max = if k == "stack" then RumStackLength else RumValueLength
+        Some(k ->
+          (v match {
+            case Value.Str(x) if x.length > max => Value.Str(x.take(max))
+            case other => other
+          }))
+      }
+    }.toMap
+  }
+
   /**
    * ブラウザの SDK（/rum.js）から送られたイベント。{"events": [{type, ts, ...}], "ctx": {...}}。
-   * 共通の ctx を各イベントに足し、User-Agent の情報と app を付ける。
+   * 共通の ctx を各イベントに足し、User-Agent の情報と app を付ける（列と値は rumLimit で絞る）。
    */
   def rum(j: Json, app: String, ua: String, nowMicros: Long, maxRows: Int): Either[String, Vector[Row]] = {
     val c = j.hcursor
@@ -117,7 +188,7 @@ object JsonRows {
         // 時刻はブラウザの時計なので、大きくずれていればサーバーの時刻にする
         val ts =
           e("ts").flatMap(toMicros).filter(t => math.abs(t - nowMicros) < 24L * 3600 * 1000000).getOrElse(nowMicros)
-        Row(ts, f.toMap)
+        Row(ts, rumLimit(f))
       })
     }
   }

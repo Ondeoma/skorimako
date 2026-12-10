@@ -29,7 +29,7 @@ object Store {
 
   /** いまのサービスの SQL の条件（service_name = '…'）. 画面の条件と AND でつなぐ. */
   def serviceWhere(where: String): String = {
-    val c = if (service.v.isEmpty) "" else s"service_name = '${service.v.replace("'", "''")}'"
+    val c = if (service.v.isEmpty) "" else s"service_name = ${SqlLiteral(service.v)}"
     List(where.trim, c).filter(_.nonEmpty) match {
       case Nil => ""
       case List(x) => x

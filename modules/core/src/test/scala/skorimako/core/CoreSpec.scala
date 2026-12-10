@@ -99,4 +99,14 @@ class PruneSpec extends munit.FunSuite {
     assert(SqlText.checkCondition("a = 1 -- x\n AND b = 2").isRight)
     assert(SqlText.checkCondition("a = 1 --\r) OR (true").isLeft)
   }
+
+  test("SQL の検査: $$…$$・$tag$…$tag$・E'…' の文字列は断る（字句の読み方が DuckDB とずれるため）") {
+    assert(SqlText.checkQuery("SELECT $$'$$ ; SELECT 1 --'").isLeft)
+    assert(SqlText.checkQuery("SELECT $x$'$x$ FROM a").isLeft)
+    assert(SqlText.checkQuery("SELECT $1").isLeft)
+    assert(SqlText.checkQuery("SELECT E'\\'' ; SELECT 1 --'").isLeft)
+    assert(SqlText.checkCondition("msg = e'x'").isLeft)
+    // 名前の中の $ と、E で終わる名前はそのまま
+    assert(SqlText.checkQuery("SELECT a$b, e FROM logs WHERE e = 'x'").isRight)
+  }
 }

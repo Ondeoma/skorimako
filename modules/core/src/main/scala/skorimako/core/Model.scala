@@ -83,3 +83,6 @@ final case class AuthSession(user: User, groups: List[Group], isAdmin: Boolean, 
 
   def isSession: Boolean = via == AuthVia.Session
 }
+
+/** 検索の失敗（利用者に見せる文言）。 */
+final case class QueryError(message: String) extends Exception(message)

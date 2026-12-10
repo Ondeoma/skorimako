@@ -154,8 +154,35 @@ class AccessSpec extends CatsEffectSuite {
       _ <- env.engine.acl.hidden(member).map(h => assert(!h.contains((StreamType.Logs, secret))))
       _ <- env.streams.serviceNames(hidden).map(ns => assert(!ns.contains(s"svc-$tag")))
       _ <- env.streams.serviceNames(Nil).map(ns => assert(ns.contains(s"svc-$tag")))
+      // Prometheus のラベルの名前・値: 見られないメトリクスのものは返さない
+      _ <- env.streams.mergeFields(mt.id, Map(s"label_$tag" -> FieldType.Utf8))
+      _ <- env.streams.tagValues(StreamType.Metrics, "service_name", 10000, hidden).map(vs =>
+        assert(!vs.contains(s"svc-$tag"))
+      )
+      _ <- env.streams.tagValues(StreamType.Metrics, "service_name", 10000).map(vs => assert(vs.contains(s"svc-$tag")))
+      _ <- env.streams.fieldNames(StreamType.Metrics, hidden).map(ns => assert(!ns.contains(s"label_$tag")))
+      _ <- env.streams.fieldNames(StreamType.Metrics).map(ns => assert(ns.contains(s"label_$tag")))
+      // 取り込み: 閲覧を制限したストリームには、そのグループの人のキーだけが書ける
+      _ <- env.engine.acl.firstHidden(outsider, StreamType.Logs, List("default", secret)).assertEquals(Some(secret))
+      _ <- env.engine.acl.firstHidden(member, StreamType.Logs, List("default", secret)).assertEquals(None)
       _ <- env.streams.delete(st.id) *> env.streams.delete(mt.id)
     } yield ()
+  }
+
+  withEnv("ストリームの列の数には上限があり、超えた新しい列は登録しない") { env =>
+    val name = s"fields_${UUID.randomUUID().toString.take(8)}"
+    for {
+      st <- env.streams.ensure(StreamType.Logs, name)
+      first <- env.streams.mergeFields(st.id, (1 to 3).map(i => s"c$i" -> FieldType.Utf8).toMap, maxFields = 4)
+      second <- env.streams.mergeFields(st.id, (1 to 6).map(i => s"c$i" -> FieldType.Int64).toMap, maxFields = 4)
+      all <- env.streams.fields(st.id)
+      _ <- env.streams.delete(st.id)
+    } yield {
+      assertEquals(first.keySet, Set("c1", "c2", "c3"))
+      // 既にある列は型を広げて返し、新しい列は上限（4）まで
+      assertEquals(second.keySet, Set("c1", "c2", "c3", "c4"))
+      assertEquals(all.map(_.name), List("c1", "c2", "c3", "c4"))
+    }
   }
 
   private def rule(name: String, stream: String, sql: Option[String] = None) = AlertRuleReq(

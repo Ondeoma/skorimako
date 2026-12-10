@@ -110,12 +110,25 @@ final class ErrorLinks(cfg: ErrorConfig,
       case None => IO.pure(None)
       case Some(uri) =>
         http.run(Request[IO](Method.GET, uri).putHeaders(Authorization(Credentials.Token(AuthScheme.Bearer, token))))
-          .use(r => if r.status.isSuccess then r.as[String].map(s => Some(s.take(2 * 1024 * 1024))) else IO.pure(None))
+          .use(r =>
+            // 全部を読んでから切ると、大きな応答でメモリを使うので、読む量を先に区切る
+            if r.status.isSuccess then
+              r.body.take(ErrorLinks.MaxFile + 1).compile.to(fs2.Chunk).map(c =>
+                Option.when(c.size <= ErrorLinks.MaxFile)(new String(
+                  c.toArray,
+                  java.nio.charset.StandardCharsets.UTF_8
+                ))
+              )
+            else IO.pure(None)
+          )
           .timeout(5.seconds).handleError(_ => None)
     }
 }
 
 object ErrorLinks {
+
+  /** 読むファイルの大きさの上限（バイト。超えたら読まない）。 */
+  val MaxFile: Long = 2L * 1024 * 1024
 
   def create(cfg: ErrorConfig, http: Client[IO]): IO[ErrorLinks] =
     Ref.of[IO, Map[(String, String), (Long, Map[String, Int])]](Map.empty).map(new ErrorLinks(cfg, http, _))

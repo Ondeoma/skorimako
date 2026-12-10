@@ -53,4 +53,27 @@ class DestinationSpec extends FunSuite {
     )
     assert(AlertRoutes.destOk(req("unknown", "https://example.com")).isLeft)
   }
+
+  test("通知先の一覧: 管理者と自分宛ての DM のほかは、URL（秘密の値）を伏せる") {
+    val me = UUID.randomUUID()
+    def dto(kind: String, url: String, target: Option[UUID] = None) =
+      DestinationDto(
+        UUID.randomUUID(),
+        "n",
+        kind,
+        url,
+        false,
+        java.time.Instant.EPOCH,
+        target.map(UserBrief(_, "u", None))
+      )
+    val hook = dto(DestinationKind.Slack, "https://hooks.example.com/services/T000/B000/secret")
+    assertEquals(AlertRoutes.redact(admin = true, me, hook).url, hook.url)
+    assertEquals(AlertRoutes.redact(admin = false, me, hook).url, "https://hooks.example.com/…")
+    assertEquals(
+      AlertRoutes.redact(admin = false, me, dto(DestinationKind.Email, "a@example.com, b@example.com")).url,
+      "（宛先 2 件）"
+    )
+    val mine = dto(DestinationKind.Webhook, "https://example.com/x?token=1", Some(me))
+    assertEquals(AlertRoutes.redact(admin = false, me, mine).url, mine.url)
+  }
 }

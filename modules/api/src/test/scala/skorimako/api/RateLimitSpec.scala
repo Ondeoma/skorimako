@@ -31,7 +31,7 @@ class RateLimitSpec extends CatsEffectSuite {
   private def statuses(app: HttpApp[IO], n: Int, req: Request[IO]): IO[List[Status]] =
     List.fill(n)(app.run(req)).sequence.map(_.map(_.status))
 
-  test("ログインと OAuth の入口は IP ごとに数え、観測データの取り込み は数えない") {
+  test("ログインと OAuth の入口は IP ごとに数え、観測データの取り込み（RUM のほか）は数えない") {
     val app = RateLimit(ok, RateLimitConfig(authPerMinute = 2, publicPerMinute = 3), clock).orNotFound
     for {
       login <- List.fill(3)(app.run(from("203.0.113.5", Method.GET, uri"/auth/login"))).sequence
@@ -41,7 +41,7 @@ class RateLimitSpec extends CatsEffectSuite {
       token <- statuses(app, 4, from("203.0.113.7", Method.POST, uri"/oauth/token"))
       // 取り込みは、同じ IP から大量に来るのが正常
       ingest <-
-        List(uri"/v1/logs", uri"/v1/metrics", uri"/rum/v1/abc", uri"/api/ingest/default/_json", uri"/api/prom/push")
+        List(uri"/v1/logs", uri"/v1/metrics", uri"/api/ingest/default/_json", uri"/api/prom/push")
           .flatTraverse(u => statuses(app, 10, from("203.0.113.5", Method.POST, u)))
       api <- statuses(app, 10, from("203.0.113.5", Method.GET, uri"/api/me"))
       mcp <- statuses(app, 10, from("203.0.113.5", Method.POST, uri"/mcp"))
@@ -53,6 +53,20 @@ class RateLimitSpec extends CatsEffectSuite {
       assertEquals(token, List(Status.Ok, Status.Ok, Status.Ok, Status.TooManyRequests))
       assert(ingest.forall(_ == Status.Ok))
       assert(api.forall(_ == Status.Ok) && mcp.forall(_ == Status.Ok)) // ログインした人・APIキーの API には掛けない
+    }
+  }
+
+  test("RUM（だれでも送れる入口）は IP ごとに数える（事前確認の OPTIONS は数えない）") {
+    val app = RateLimit(ok, RateLimitConfig(), clock, rumPerMinute = 3).orNotFound
+    for {
+      rum <- statuses(app, 4, from("203.0.113.8", Method.POST, uri"/rum/v1/abc"))
+      other <- app.run(from("203.0.113.9", Method.POST, uri"/rum/v1/abc"))
+      pre <- statuses(app, 5, from("203.0.113.8", Method.OPTIONS, uri"/rum/v1/abc"))
+      otlp <- statuses(app, 5, from("203.0.113.8", Method.POST, uri"/v1/logs"))
+    } yield {
+      assertEquals(rum, List(Status.Ok, Status.Ok, Status.Ok, Status.TooManyRequests))
+      assertEquals(other.status, Status.Ok)
+      assert(pre.forall(_ == Status.Ok) && otlp.forall(_ == Status.Ok))
     }
   }
 

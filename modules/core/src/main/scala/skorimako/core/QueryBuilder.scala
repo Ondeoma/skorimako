@@ -41,7 +41,8 @@ object QueryBuilder {
   private def whereClause(cs: List[String]): String = if cs.isEmpty then "" else cs.mkString(" WHERE ", " AND ", "")
 
   /** ログの検索: 一覧・件数・時間ごとの件数の SQL。 */
-  final case class LogSql(list: String, count: String, histogram: String)
+  /** ログの検索: 一覧と、時間ごとの件数（全体の件数はその合計。同じファイルを読む回数を減らす）。 */
+  final case class LogSql(list: String, histogram: String)
 
   def logSearch(stream: String, conds: List[String], order: String, limit: Int, offset: Int, bucket: Long): LogSql = {
     val from = ident(stream)
@@ -49,7 +50,6 @@ object QueryBuilder {
     val dir = if order.equalsIgnoreCase("asc") then "ASC" else "DESC"
     LogSql(
       s"SELECT * FROM $from$w ORDER BY $ts $dir LIMIT $limit OFFSET $offset",
-      s"SELECT count(*) AS c FROM $from$w",
       s"SELECT ($ts // $bucket) * $bucket AS t, count(*) AS c FROM $from$w GROUP BY 1 ORDER BY 1"
     )
   }

@@ -71,9 +71,11 @@ final class AlertRoutes(store: AlertStore,
         svc.validate(r) match {
           case Left(e) => err(ErrorCode.InvalidInput, e)
           case Right(v) => canSee(s, v).ifM(
-              store.create(v, s.user.id).flatMap(id =>
-                audit(users, s, "alert.create", Some(id.toString)) *>
-                  store.rule(id).flatMap(r => Created(r.map(_.toDto)))
+              withDestinations(s, v, Nil)(
+                store.create(v, s.user.id).flatMap(id =>
+                  audit(users, s, "alert.create", Some(id.toString)) *>
+                    store.rule(id).flatMap(r => Created(r.map(_.toDto)))
+                )
               ),
               err(ErrorCode.StreamAccessDenied)
             )
@@ -153,13 +155,15 @@ final class AlertRoutes(store: AlertStore,
         svc.validate(r) match {
           case Left(e) => err(ErrorCode.InvalidInput, e)
           // いまのルールを見られる人だけが変えられる（見られないルールは、ないものと同じ）
-          case Right(v) => withRule(s, id)(_ =>
+          case Right(v) => withRule(s, id)(cur =>
               canSee(s, v).ifM(
-                store.update(id, v).flatMap {
-                  case false => err(ErrorCode.RuleNotFound)
-                  case true => audit(users, s, "alert.update", Some(id.toString)) *>
-                      store.rule(id).flatMap(r => Ok(r.map(_.toDto)))
-                },
+                withDestinations(s, v, cur.destinationIds)(
+                  store.update(id, v).flatMap {
+                    case false => err(ErrorCode.RuleNotFound)
+                    case true => audit(users, s, "alert.update", Some(id.toString)) *>
+                        store.rule(id).flatMap(r => Ok(r.map(_.toDto)))
+                  }
+                ),
                 err(ErrorCode.StreamAccessDenied)
               )
             )
@@ -177,8 +181,9 @@ final class AlertRoutes(store: AlertStore,
       )
     )
 
+  /** 通知先の一覧。URL（受信 Webhook の URL・メールの宛先）は秘密の値なので、管理者と自分宛ての DM のほかは伏せる。 */
   private def getDestinations(req: Request[IO]): IO[Response[IO]] =
-    authed(req)(_ => store.destinations.flatMap(Ok(_)))
+    authed(req)(s => store.destinations.flatMap(ds => Ok(ds.map(AlertRoutes.redact(s.canAdmin, s.user.id, _)))))
 
   private def postDestinations(req: Request[IO]): IO[Response[IO]] =
     authed(req)(s =>
@@ -252,6 +257,24 @@ final class AlertRoutes(store: AlertStore,
   private def withRule(s: AuthSession, id: UUID)(f: RuleRow => IO[Response[IO]]): IO[Response[IO]] =
     store.rule(id).flatMap(_.filterA(visibleRule(s, _))).flatMap(_.fold(err(ErrorCode.RuleNotFound))(f))
 
+  /**
+   * ルールに付ける通知先を使ってよいか: 管理者はどれでも。ほかの人は、ほかの人宛ての stui の DM を付けられない
+   * （すでにルールに付いているもの keep はそのまま残せる）。ない通知先も断る。
+   */
+  private def withDestinations(s: AuthSession, v: AlertRuleReq, keep: List[UUID])(
+    f: => IO[Response[IO]]): IO[Response[IO]] =
+    if s.canAdmin then f
+    else
+      store.destinations.flatMap { ds =>
+        val byId = ds.map(d => d.id -> d).toMap
+        val ok = v.destinationIds.forall(id =>
+          keep.contains(id) || byId.get(id).exists(d =>
+            d.kind != DestinationKind.StuiDm || d.targetUser.exists(_.id == s.user.id)
+          )
+        )
+        if ok then f else err(ErrorCode.InvalidInput, "使えない通知先が含まれています（ほかの人宛ての DM は付けられません）")
+      }
+
   /** 通知先を扱えるか: 管理者、または自分宛ての stui の DM。 */
   private def canManage(s: AuthSession, kind: String, target: Option[java.util.UUID]): Boolean =
     s.canAdmin || (kind == DestinationKind.StuiDm && target.contains(s.user.id) && s.canWrite)
@@ -274,6 +297,19 @@ final class AlertRoutes(store: AlertStore,
 }
 
 object AlertRoutes {
+
+  /** 一覧に出す通知先（管理者と、自分宛ての DM 以外は URL を伏せる。受信 Webhook はホスト名だけ、メールは宛先の数だけ）。 */
+  def redact(admin: Boolean, self: UUID, d: DestinationDto): DestinationDto =
+    if admin || d.targetUser.exists(_.id == self) then d
+    else
+      d.copy(url = d.kind match {
+        case DestinationKind.StuiChannel | DestinationKind.StuiDm => d.url
+        case DestinationKind.Email => s"（宛先 ${d.url.split(',').count(_.trim.nonEmpty)} 件）"
+        case _ =>
+          Uri.fromString(d.url).toOption.flatMap(u =>
+            (u.scheme, u.host).mapN((sc, h) => s"${sc.value}://${h.value}/…")
+          ).getOrElse("")
+      })
 
   /** 通知先の入力を確かめ、正しい形にする（種類ごとに url の意味が違う）。 */
   def destOk(r: DestinationReq): Either[String, DestinationReq] = {

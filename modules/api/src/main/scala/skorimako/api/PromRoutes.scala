@@ -26,8 +26,7 @@ final class PromRoutes(ingest: IngestService,
   extends RouteSupport {
 
   val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
-    case req @ POST -> Root / "api" / "prom" / "push" => postPromPush(req)
-    case req @ POST -> Root / "api" / "prom" / "api" / "v1" / "write" => postPromV1Write(req)
+    case req @ POST -> _ if isWrite(req) => postPromWrite(req)
     case req @ (GET | POST) -> Root / "api" / "prom" / "api" / "v1" / "query" => getPromV1Query(req)
     case req @ (GET | POST) -> Root / "api" / "prom" / "api" / "v1" / "query_range" => getPromV1QueryRange(req)
     case req @ (GET | POST) -> Root / "api" / "prom" / "api" / "v1" / "labels" => getPromV1Labels(req)
@@ -38,11 +37,30 @@ final class PromRoutes(ingest: IngestService,
     case req @ GET -> Root / "api" / "prom" / "api" / "v1" / "status" / "buildinfo" => getPromV1StatusBuildinfo(req)
   }
 
-  private def postPromPush(req: Request[IO]): IO[Response[IO]] =
-    write(req)
+  /** remote write の入口（/api/prom/push と /api/prom/api/v1/write は同じもの）。 */
+  private def isWrite(req: Request[IO]): Boolean =
+    PromRoutes.WritePaths.contains(req.pathInfo.renderString)
 
-  private def postPromV1Write(req: Request[IO]): IO[Response[IO]] =
-    write(req)
+  /** remote write（snappy の protobuf）。 */
+  private def postPromWrite(req: Request[IO]): IO[Response[IO]] =
+    sessions.fromRequest(req).flatMap(o =>
+      ingest.authorize(o, ErrorCode.IngestPromApiKeyRequired).fold(
+        fail,
+        s =>
+          req.body.compile.to(fs2.Chunk).map(_.toArray).flatMap { raw =>
+            val snappy = req.headers.get(CIString("Content-Encoding")).forall(_.head.value.equalsIgnoreCase("snappy"))
+            IO.realTime.map(_.toMicros).flatMap { now =>
+              (if snappy then PromWrite.decompress(raw) else Right(raw)).flatMap(PromWrite.parse(_, now)) match {
+                case Left(e) => err(ErrorCode.IngestPayloadInvalid, e)
+                case Right(b) => ingest.ingestAs(s, StreamType.Metrics, b).flatMap {
+                    case Right(_) => NoContent()
+                    case Left(r) => IngestRoutes.rejected(r)
+                  }
+              }
+            }
+          }
+      )
+    )
 
   private def getPromV1Query(req: Request[IO]): IO[Response[IO]] =
     authed(req)(s =>
@@ -74,8 +92,8 @@ final class PromRoutes(ingest: IngestService,
     )
 
   private def getPromV1Labels(req: Request[IO]): IO[Response[IO]] =
-    authed(req)(_ =>
-      streams.fieldNames(StreamType.Metrics).flatMap(ns =>
+    authed(req)(s =>
+      engine.acl.hidden(s.viewer).flatMap(streams.fieldNames(StreamType.Metrics, _)).flatMap(ns =>
         ok(
           Json.fromValues(ns.filterNot(n => n == Columns.Timestamp || n == "value" || n == "__type__").map(_.asJson))
         )
@@ -88,7 +106,9 @@ final class PromRoutes(ingest: IngestService,
         streams.list(Some(StreamType.Metrics), None, cfg.retentionDays).flatMap(ss =>
           engine.acl.filter(s.viewer, StreamType.Metrics, ss)(_.name)
         ).flatMap(ss => ok(Json.fromValues(ss.map(_.name.asJson))))
-      else streams.tagValues(StreamType.Metrics, name, 10000).flatMap(vs => ok(Json.fromValues(vs.map(_.asJson))))
+      else
+        engine.acl.hidden(s.viewer).flatMap(streams.tagValues(StreamType.Metrics, name, 10000, _))
+          .flatMap(vs => ok(Json.fromValues(vs.map(_.asJson))))
     )
 
   private def getPromV1Series(req: Request[IO]): IO[Response[IO]] =
@@ -202,38 +222,12 @@ final class PromRoutes(ingest: IngestService,
         else
           engine.promData(v, expr, start, end).flatMap {
             case Left(e) => IO.pure(Left(e))
-            case Right(data) =>
-              IO.blocking(if stepMs > 0 then Prom.range(expr, data, start, end, stepMs)
-              else Prom.instant(expr, data, end)).attempt.flatMap {
-                case Right(r) => IO.pure(Right(r))
-                case Left(e: QueryError) => IO.pure(Left(e.message))
-                // 予期しない失敗の中身はログにだけ出す
-                case Left(e) => QueryEngine.internal(ErrorCode.PromEvalFailed, e).map(Left(_))
-              }
+            case Right(data) => engine.promEval(v, expr, data, start, end, stepMs)
           }
     }
 
   private def first(p: Map[String, List[String]], k: String): Option[String] =
     p.get(k).flatMap(_.headOption).map(_.trim).filter(_.nonEmpty)
-
-  private def write(req: Request[IO]): IO[Response[IO]] =
-    sessions.fromRequest(req).flatMap {
-      case None => err(ErrorCode.IngestPromApiKeyRequired)
-      case Some(s) if !s.canIngest => err(ErrorCode.IngestScopeRequired)
-      case Some(_) =>
-        req.body.compile.to(Array).flatMap { raw =>
-          val snappy = req.headers.get(CIString("Content-Encoding")).forall(_.head.value.equalsIgnoreCase("snappy"))
-          IO.realTime.map(_.toMicros).flatMap { now =>
-            (if snappy then PromWrite.decompress(raw) else Right(raw)).flatMap(PromWrite.parse(_, now)) match {
-              case Left(e) => err(ErrorCode.IngestPayloadInvalid, e)
-              case Right(b) => ingest.ingest(StreamType.Metrics, b).flatMap {
-                  case Right(_) => NoContent()
-                  case Left(r) => fail(r)
-                }
-            }
-          }
-        }
-    }
 
 }
 
@@ -241,4 +235,7 @@ object PromRoutes {
 
   /** PromQL の式の長さの上限（文字）。 */
   val MaxQueryLength = 10000
+
+  /** remote write の入口。 */
+  val WritePaths: Set[String] = Set("/api/prom/push", "/api/prom/api/v1/write")
 }

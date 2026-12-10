@@ -28,7 +28,8 @@ final class ErrorService private (store: ErrorStore,
                                   queue: Queue[IO, (String, Batch)],
                                   held: Ref[IO, Vector[ErrorOccurrence]],
                                   logTraces: Ref[IO, Map[String, Long]],
-                                  setting: Ref[IO, (Long, ErrorNotifyDto)]) {
+                                  setting: Ref[IO, (Long, ErrorNotifyDto)],
+                                  rumNotices: Ref[IO, (Long, Int)]) {
 
   /** 取り込んだ行を渡す（待ち行列があふれていたら捨てて数える。取り込みは止めない）。 */
   def offer(streamType: String, batch: Batch): IO[Unit] =
@@ -73,6 +74,20 @@ final class ErrorService private (store: ErrorStore,
   /** 設定を変えたらすぐ読み直す。 */
   def invalidate: IO[Unit] = setting.update((_, s) => (0L, s))
 
+  /**
+   * RUM（だれでも送れる入口）の「新しい種類」の通知を、1 時間に RumNewPerHour 件までにする（文言を変えて送り続けて、通知先にあふれさせない）。
+   * 上限を超えたものは通知せず、数だけ数える（エラーの種類の記録はする）.
+   */
+  private def rumQuota(s: ErrorSummary, k: ErrorRules.Notice): IO[Boolean] =
+    if k != ErrorRules.Notice.New || s.latest.source != ErrorSource.Rum then IO.pure(true)
+    else
+      IO.realTime.map(_.toHours).flatMap { hour =>
+        rumNotices.modify { (h, n) =>
+          val used = if h == hour then n else 0
+          if used >= ErrorService.RumNewPerHour then ((hour, used), false) else ((hour, used + 1), true)
+        }
+      }.flatTap(ok => IO.whenA(!ok)(IO(stats.inc("skorimako_errors_notices_suppressed_total"))))
+
   private def notifyIfNeeded(s: ErrorSummary, r: ErrorRecorded): IO[Unit] =
     currentSetting.flatMap { st =>
       val kind =
@@ -85,7 +100,7 @@ final class ErrorService private (store: ErrorStore,
       val target = st.destinationIds.nonEmpty && (st.services.isEmpty || st.services.contains(r.service))
       kind.filter(k =>
         target && ErrorRules.shouldNotify(k, r.status, None, 0L, st.intervalMinutes)
-      ).traverse_ { k =>
+      ).filterA(rumQuota(s, _)).flatMap(_.traverse_ { k =>
         val (title, body) = ErrorService.content(k, s, r)
         store.enqueue(
           r.id,
@@ -97,7 +112,7 @@ final class ErrorService private (store: ErrorStore,
         ).flatMap(n =>
           IO.whenA(n > 0)(IO(stats.inc("skorimako_errors_notices_total", Map("event" -> ErrorRules.kindName(k)))))
         )
-      }
+      })
     }
 
   /** 送信待ちの行から、通知の中身を作り直す。 */
@@ -139,6 +154,9 @@ object ErrorService {
   /** 待ち行列に置ける取り込みの回数（あふれたら捨てる）。 */
   val QueueSize = 5000
 
+  /** RUM の「新しい種類」の通知の、1 時間あたりの上限（ノードごと）。 */
+  val RumNewPerHour = 10
+
   def create(store: ErrorStore,
              notifier: Notifier,
              cfg: ErrorConfig,
@@ -149,7 +167,8 @@ object ErrorService {
       h <- Ref.of[IO, Vector[ErrorOccurrence]](Vector.empty)
       t <- Ref.of[IO, Map[String, Long]](Map.empty)
       s <- Ref.of[IO, (Long, ErrorNotifyDto)]((0L, ErrorNotifyDto(Nil, true, true, true, 60, Nil)))
-    } yield new ErrorService(store, notifier, cfg, publicUrl.stripSuffix("/"), stats, q, h, t, s)
+      rn <- Ref.of[IO, (Long, Int)]((0L, 0))
+    } yield new ErrorService(store, notifier, cfg, publicUrl.stripSuffix("/"), stats, q, h, t, s, rn)
 
   /** 通知の見出しと本文（本文は detail・where・Webhook の JSON。送るときに Notice に戻す）。 */
   def content(kind: ErrorRules.Notice, s: ErrorSummary, r: ErrorRecorded): (String, Json) = {
