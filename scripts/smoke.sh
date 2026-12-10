@@ -3,6 +3,8 @@
 # 使い方: scripts/dev-restart.sh で起動してから scripts/smoke.sh（送り先は引数の URL か BASE で変えられる）
 set -euo pipefail
 BASE=${1:-${BASE:-http://localhost:8101}}
+# sbirds-lib の CSRF は、Cookie 付きで出どころのヘッダーが無い POST を断る. 画面からの要求と同じく Sec-Fetch-Site を付ける
+curl() { command curl -H 'Sec-Fetch-Site: same-origin' "$@"; }
 JAR=$(mktemp)
 trap 'rm -f "$JAR"' EXIT
 j() { curl -sS -b "$JAR" -c "$JAR" -H 'Content-Type: application/json' "$@"; }
