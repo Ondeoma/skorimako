@@ -8,12 +8,12 @@ import org.http4s.*
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import skorimako.api.*
-import sbirds.auth.{OidcClient, OidcConfig}
+import sbirds.auth.{IdpDirectory, OidcClient, OidcConfig}
 import skorimako.auth.SecretBox
 import skorimako.db.*
 import skorimako.engine.*
 import skorimako.core.ErrorCode
-import sbirds.http.{Errors, Health, Spa}
+import sbirds.http.{Errors, Health, Spa, UserEventRoutes, UserReconciler}
 import sbirds.net.NetGuard
 import skorimako.storage.{LocalObjectStore, ObjectStore, S3Config, S3ObjectStore}
 
@@ -84,7 +84,15 @@ object Main extends IOApp.Simple {
           cfg.dataDir.resolve("tmp")
         )
         sess = new SessionAuth(users, cfg.api)
-        stuiCli = new StuiClient(cfg.api.stui, new sbirds.links.IntegrationTokenStore(xa), http, box, cfg.api.publicUrl)
+        idpEvents = new IdpUserEvents(users)
+        stuiCli = new StuiClient(
+          cfg.api.stui,
+          new sbirds.links.IntegrationTokenStore(xa),
+          http,
+          box,
+          cfg.api.publicUrl,
+          id => users.find(id).map(_.exists(_.active))
+        )
         pushStore = new sbirds.push.PushStore(xa)
         push <- Resource.eval(PushService.create(
           pushStore,
@@ -129,7 +137,9 @@ object Main extends IOApp.Simple {
           purgeLoop(users, alerts, lock),
           errorPurgeLoop(errorStore, lock, cfg.api.retentionDays),
           transform.loop
-        ) ++ Option.when(cfg.selfMonitor)(selfMon.loop).toList
+        ) ++ Option.when(cfg.selfMonitor)(selfMon.loop).toList :+
+          // IdP（sruru）との 1 日 1 回の照らし合わせ（知らせの取りこぼしの保険. OIDC を使うときだけ）
+          UserReconciler.optional(oidc, http, lock, idpEvents)(users.oidcSubs)
         _ <- loops.traverse_(_.background)
         ingestRoutes = new IngestRoutes(ingest, apps, sess, cfg.api)
         _ <- if cfg.api.grpcPort > 0 then
@@ -137,6 +147,8 @@ object Main extends IOApp.Simple {
         else Resource.unit[IO]
         rest =
           Health.routes(Database.isPrimary(xa), s"ok ${cfg.nodeId}", errorDetail = false) <+>
+            // IdP（sruru）からの利用者の変更の知らせ（署名付きの JWT で確かめる. Cookie を使わないので CSRF の対象外）
+            UserEventRoutes.optional(oidc, idpEvents) <+>
             new AuthRoutes(oidc, users, sess, cfg.api).routes <+>
             new UserRoutes(users, sess).routes <+>
             ingestRoutes.routes <+>

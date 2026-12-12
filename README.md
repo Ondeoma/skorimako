@@ -37,6 +37,7 @@ OpenTelemetry Collector や SDK から送られたデータを、S3 互換スト
   `list_errors`・`get_error`・`set_error_status` で「どんなエラーが・いつから・何回・どの版で・どのコードで」を調べ、状態を変える）。
   stui などがリンクの要約を読む OAuth（`/oauth/*`）と `POST /api/links/lookup`
 - **認証・権限**: OIDC（Authorization Code + PKCE）、システム管理者・一般。ログインした人はすべてのデータを見られる（マルチテナントではない）
+  - sruru で使えなくなった人は自動で止める（sruru のアプリの設定で `user_update_uri = https://<skorimako>/auth/user-events` を登録する。1 日 1 回の照らし合わせもある）
 - **冗長化**: アプリは複数ノードで動く（取り込みはどのノードでもよい。検索・アラートの評価・圧縮・保持期間の処理もノードをまたいで正しく動く）。
   PostgreSQL は Patroni、観測データは S3 互換ストレージ
 - レスポンシブ対応、ダークモード対応

@@ -22,12 +22,14 @@ import scala.concurrent.duration.*
  * stui（チャット）との連携のクライアント側: 各ユーザーが stui と OAuth で連携すると、アラートをその人の stui の DM や、
  * その人が参加しているチャンネルに送れる（stui の POST /api/apps/notify。stui のボット「skorimako」からの投稿になる）。
  * stui 側の OAUTH_CLIENTS に skorimako を登録する（redirectUri は {PUBLIC_URL}/api/integrations/stui/callback、scopes は read・write）。
+ * active は連携の持ち主が今も使える人か（管理者が無効にした・IdP で止めた人の連携では送らない。連携は消さないので、戻せばまた送れる）。
  */
 final class StuiClient(cfg: Option[LinkService],
                        tokens: sbirds.links.IntegrationTokenStore,
                        http: Client[IO],
                        box: SecretBox,
-                       publicUrl: String) {
+                       publicUrl: String,
+                       active: UUID => IO[Boolean] = _ => IO.pure(true)) {
 
   val Provider = "stui"
 
@@ -63,9 +65,10 @@ final class StuiClient(cfg: Option[LinkService],
     cfg match {
       case None => IO.pure(OutboxResult.Skip("stui との連携が設定されていません（STUI_URL など）"))
       case Some(c) =>
-        token(userId).flatMap {
-          case None => IO.pure(OutboxResult.Skip(s"${who}が stui と連携していません"))
-          case Some(t) =>
+        (active(userId), token(userId)).tupled.flatMap {
+          case (false, _) => IO.pure(OutboxResult.Skip(s"${who}は使えなくなっています（無効・IdP で停止中）"))
+          case (_, None) => IO.pure(OutboxResult.Skip(s"${who}が stui と連携していません"))
+          case (_, Some(t)) =>
             val req = Request[IO](Method.POST, Uri.unsafeFromString(c.apiUrl + "/api/apps/notify"))
               .withEntity(body)
               .putHeaders(bearer(t), "User-Agent" -> "skorimako")

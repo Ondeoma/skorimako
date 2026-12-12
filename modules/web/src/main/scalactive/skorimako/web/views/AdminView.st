@@ -48,7 +48,7 @@ def pendingList(s: State) = s.pending.mapC(_.toList.sortBy(_._1))
               <td>{{ u.name }}</td><td class="small">{{ u.email.getOrElse("") }}</td><td class="small">{{ u.groups.mkString(", ") }}</td>
               <td class="small">{{ u.lastLoginAt.map(Fmt.ago).getOrElse("") }}</td>
               <td><input type="checkbox" :checked="u.isAdmin" :disabled="me(u)" @change="setUser(s, u, Some(Dom.checked(event)), None)"></td>
-              <td><input type="checkbox" :checked="u.disabled" :disabled="me(u)" @change="setUser(s, u, None, Some(Dom.checked(event)))"></td>
+              <td><input type="checkbox" :checked="u.disabled" :disabled="me(u)" @change="setUser(s, u, None, Some(Dom.checked(event)))"> <span v-if="u.idpRevoked" class="muted small">IdP で停止中</span></td>
             </tr>
           </tbody>
         </table>

@@ -35,7 +35,12 @@ final case class User(id: UUID,
                       avatarUrl: Option[String],
                       isAdmin: Boolean,
                       disabled: Boolean,
-                      timezone: String)
+                      timezone: String,
+                      idpRevoked: Boolean = false) {
+
+  /** 使える（管理者が無効にしておらず、IdP（sruru）でも止めていない）。 */
+  def active: Boolean = !disabled && !idpRevoked
+}
 final case class Group(id: UUID, name: String)
 
 /** 認証手段。 */

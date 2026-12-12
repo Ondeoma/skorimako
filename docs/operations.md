@@ -78,6 +78,8 @@
 ### 2.7 IdP（OIDC）
 クライアントを登録し、リダイレクト URI を `{PUBLIC_URL}/auth/callback` にする。グループのクレーム（既定 `groups`）を ID token に入れると、
 `ADMIN_GROUPS` に入っている人が管理者になる。
+sruru のアプリの設定で `user_update_uri` に `{PUBLIC_URL}/auth/user-events` を登録すると、sruru で無効にした・アクセスを外した・同意を取り消した・削除した人を
+skorimako でも止める（セッションを消し、API キー（取り込み・連携・MCP）を断る。キーは消さないので、sruru で戻せばそのまま使える）。取りこぼしの保険に、1 日 1 回 sruru と照らし合わせる。
 
 ## 3. 送り手の設定
 
