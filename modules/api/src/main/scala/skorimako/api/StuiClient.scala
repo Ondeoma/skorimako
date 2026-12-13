@@ -39,7 +39,11 @@ final class StuiClient(cfg: Option[LinkService],
 
   def connected(userId: UUID): IO[Boolean] = tokens.token(userId, Provider).map(_.isDefined)
 
-  private def token(userId: UUID): IO[Option[String]] = tokens.token(userId, Provider).map(_.flatMap(box.decrypt))
+  private def token(userId: UUID): IO[Option[String]] =
+    tokens.token(
+      userId,
+      Provider
+    ).map(_.flatMap(box.decrypt(_, sbirds.links.LinkClient.tokenContext(userId, Provider))))
 
   /** その人の stui の DM に送る。 */
   def notify(userId: UUID, text: String): IO[OutboxResult] =
@@ -170,7 +174,11 @@ final class StuiClient(cfg: Option[LinkService],
         http.expect[Json](tr).timeout(15.seconds).attempt.flatMap {
           case Right(j) =>
             j.hcursor.get[String]("access_token").toOption match {
-              case Some(t) => tokens.saveToken(userId, Provider, box.encrypt(t)).as("connected")
+              case Some(t) => tokens.saveToken(
+                  userId,
+                  Provider,
+                  box.encrypt(t, sbirds.links.LinkClient.tokenContext(userId, Provider))
+                ).as("connected")
               case None => IO.pure("error")
             }
           case Left(_) => IO.pure("error")

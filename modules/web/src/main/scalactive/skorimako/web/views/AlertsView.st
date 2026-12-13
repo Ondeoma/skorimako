@@ -102,6 +102,7 @@ def isTab(s: State, t: String) = s.tab.mapC(_ == t)
 def setTab(s: State, t: String): Unit = { s.tab := t; Query.replace("tab" -> Some(t)) }
 def isWebhook(s: State) = s.dKind.mapC(_ == DestinationKind.Webhook)
 def isStui(s: State) = s.dKind.mapC(_ == DestinationKind.Stui)
+def isSecretUrl(s: State) = s.dKind.mapC(DestinationKind.secretUrl)
 def isChannel(s: State) = s.dKind.mapC(_ == DestinationKind.StuiChannel)
 def isEmail(s: State) = s.dKind.mapC(_ == DestinationKind.Email)
 def isUrl(s: State) = s.dKind.mapC(k => k != DestinationKind.StuiChannel && k != DestinationKind.Email)
@@ -223,6 +224,7 @@ def status(d: DeliveryDto): String = d.status match { case "sent" => "送信済�
       <label v-if="isEmail(s)" class="field"><span>宛先のメールアドレス</span><textarea v-model="s.dUrl" rows="3" placeholder="ops@example.com, oncall@example.com"></textarea></label>
       <label v-if="isUrl(s)" class="field"><span>URL</span><input type="url" v-model="s.dUrl" placeholder="https://stui.example.com/hooks/…"></label>
       <p v-if="isStui(s)" class="muted small">{{ AppNames.of("stui") }} の受信 Webhook の URL（{{ AppNames.of("stui") }} の URL/hooks/…）を貼ります。</p>
+      <p v-if="isSecretUrl(s)" class="muted small">保存した URL は暗号化して持ち、伏せて表示します（伏せたまま保存すると今の URL のままです。変えるときだけ入れ直します）。</p>
       <label v-if="isWebhook(s)" class="field"><span>署名の鍵（任意。変えるときだけ入力）</span><input type="text" v-model="s.dSecret"></label>
       <div class="actions"><button @click="s.editing := None">キャンセル</button><button class="primary" @click="saveDest(s)">保存</button></div>
     </Modal>

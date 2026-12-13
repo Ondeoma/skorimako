@@ -36,10 +36,14 @@ final case class Notice(event: String,
   def text: String = List(detail, where).filter(_.nonEmpty).mkString("\n")
 }
 
-/** 送り先（alert_destination の行と、送信待ちの ID）。 */
+/**
+ * 送り先（alert_destination の行と、送信待ちの ID）。urlEnc は暗号化した URL（あれば url より先に使う）、secret は暗号化した署名の鍵。
+ */
 final case class NoticeTarget(deliveryId: UUID,
+                              destinationId: UUID,
                               kind: String,
                               url: String,
+                              urlEnc: Option[String],
                               secret: Option[String],
                               targetUserId: Option[UUID])
 
@@ -92,7 +96,13 @@ final class Notifier(http: Client[IO],
       IO(stats.inc("skorimako_alert_notifications_total", Map("result" -> result)))
     }
 
-  private def sendRaw(t: NoticeTarget, n: Notice): IO[OutboxResult] =
+  /** 暗号化した URL を開く（移す前は平文の URL. 開けなければ送らない. 送り直しても同じ）。 */
+  private def sendRaw(t0: NoticeTarget, n: Notice): IO[OutboxResult] =
+    box.reveal(t0.urlEnc, Some(t0.url), SecretBox.destinationUrl(t0.destinationId)).fold(
+      IO.pure(OutboxResult.Skip("通知先の URL を読めません（APP_SECRET が保存したときと違います。通知先を設定し直してください）"))
+    )(u => sendOpened(t0.copy(url = u), n))
+
+  private def sendOpened(t: NoticeTarget, n: Notice): IO[OutboxResult] =
     t.kind match {
       case DestinationKind.StuiDm =>
         t.targetUserId match {
@@ -131,7 +141,9 @@ final class Notifier(http: Client[IO],
       case true =>
         val body = payload(t.kind, n).noSpaces
         val sig =
-          t.secret.flatMap(box.decrypt).map(k => "sha256=" + Crypto.hmacHex(k, body.getBytes(StandardCharsets.UTF_8)))
+          t.secret.flatMap(box.decrypt(_, SecretBox.destinationSecret(t.destinationId))).map(k =>
+            "sha256=" + Crypto.hmacHex(k, body.getBytes(StandardCharsets.UTF_8))
+          )
         Uri.fromString(t.url).toOption match {
           case None => IO.pure(OutboxResult.Skip("URL が正しくありません"))
           case Some(uri) =>

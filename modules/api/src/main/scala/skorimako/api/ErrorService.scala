@@ -140,7 +140,7 @@ final class ErrorService private (store: ErrorStore,
   }
 
   def send(d: ErrorDeliveryRow): IO[OutboxResult] =
-    notifier.send(NoticeTarget(d.id, d.kind, d.url, d.secret, d.targetUserId), notice(d))
+    notifier.send(NoticeTarget(d.id, d.destinationId, d.kind, d.url, d.urlEnc, d.secret, d.targetUserId), notice(d))
 
   def deliveryLoop: IO[Nothing] =
     Periodic.run(10.seconds, 5.seconds, ErrorCode.ErrorDeliveryFailed)(store.processDeliveries(50)(send))

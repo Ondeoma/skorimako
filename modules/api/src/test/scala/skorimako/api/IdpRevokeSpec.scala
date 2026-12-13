@@ -174,7 +174,7 @@ class IdpRevokeSpec extends CatsEffectSuite {
         Some(LinkService("stui", "http://stui.test", "skorimako", "secret")),
         new sbirds.links.IntegrationTokenStore(env.xa),
         http,
-        SecretBox("0123456789abcdef0123"),
+        SecretBox("0123456789abcdef0123456789abcdef"),
         cfg.publicUrl,
         _ => IO.pure(false)
       )

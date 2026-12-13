@@ -72,7 +72,7 @@ class ErrorServiceSpec extends CatsEffectSuite {
       val store = new ErrorStore(xa)
       val alerts = new AlertStore(xa)
       val users = new UserStore(xa)
-      val box = SecretBox("0123456789abcdef0123")
+      val box = SecretBox("0123456789abcdef0123456789abcdef")
       val cfg = ApiConfig(Set.empty, cookieSecure = false, "http://localhost")
       val stui = new StuiClient(None, new sbirds.links.IntegrationTokenStore(xa), noHttp, box, cfg.publicUrl)
       val notifier = new Notifier(noHttp, box, cfg, stui, new Stats, None)
@@ -92,7 +92,9 @@ class ErrorServiceSpec extends CatsEffectSuite {
       for {
         u <- users.upsert(s"test:${UUID.randomUUID()}", "テスト", None, None)
         dest <- alerts.createDestination(
+          UUID.randomUUID(),
           DestinationReq("試験", DestinationKind.Webhook, "http://127.0.0.1:9/h", None),
+          None,
           None,
           u.id
         )

@@ -128,9 +128,24 @@ final case class DeliveryRow(id: UUID,
                              threshold: Double,
                              streamType: String,
                              stream: String,
-                             targetUserId: Option[UUID])
+                             targetUserId: Option[UUID],
+                             destinationId: UUID,
+                             urlEnc: Option[String])
 
-final class AlertStore(xa: Transactor[IO]) extends TxStore(xa) {
+/** 送るための通知先の内容（url は平文の URL か宛先・チャンネルの ID. urlEnc は暗号化した URL. secret は暗号化した署名の鍵）. */
+final case class DestinationRow(kind: String,
+                                url: String,
+                                urlEnc: Option[String],
+                                secret: Option[String],
+                                targetUserId: Option[UUID])
+
+/**
+ * アラート. shownUrl は、URL そのものが鍵の通知先（DestinationKind.secretUrl）の、一覧・詳細で返す URL を作る
+ * （通知先の ID, 平文の URL〔移す前〕, 暗号化した URL）. 開いて伏せる（sbirds.auth.SecretBox.maskUrl）. 既定は平文のまま.
+ * 作るのは skorimako.api.DestinationSecrets.shownUrl.
+ */
+final class AlertStore(xa: Transactor[IO], shownUrl: (UUID, String, Option[String]) => String = (_, u, _) => u)
+  extends TxStore(xa) {
 
   private val ruleCols =
     fr"""r.id, r.name, r.description, r.enabled, r.stream_type, r.stream, r.mode, r.where_expr, r.agg, r.field, r.group_by,
@@ -307,25 +322,26 @@ final class AlertStore(xa: Transactor[IO]) extends TxStore(xa) {
   // ---------------------------------------------------------------- 通知先
 
   private val destSql =
-    fr"""select d.id, d.name, d.kind, d.url, d.secret is not null, d.created_at, u.id, u.name, u.avatar_url
+    fr"""select d.id, d.name, d.kind, coalesce(d.url, ''), d.url_enc, d.secret is not null, d.created_at, u.id, u.name, u.avatar_url
     from alert_destination d left join app_user u on u.id = d.target_user_id"""
-  private type DestRow = (UUID, String, String, String, Boolean, Instant, Option[UUID], Option[String], Option[String])
-  private def destDto(r: DestRow) =
-    DestinationDto(r._1, r._2, r._3, r._4, r._5, r._6, (r._7, r._8).mapN((i, n) => UserBrief(i, n, r._9)))
+  private type DestRow =
+    (UUID, String, String, String, Option[String], Boolean, Instant, Option[UUID], Option[String], Option[String])
+
+  /** 返す形. URL そのものが鍵の URL は伏せる（移す前の平文の URL も）. */
+  private def destDto(r: DestRow) = {
+    val url = if DestinationKind.secretUrl(r._3) || r._5.isDefined then shownUrl(r._1, r._4, r._5) else r._4
+    DestinationDto(r._1, r._2, r._3, url, r._6, r._7, (r._8, r._9).mapN((i, n) => UserBrief(i, n, r._10)))
+  }
 
   def destinations: IO[List[DestinationDto]] = tx((destSql ++ fr"order by d.name").query[DestRow].map(destDto).to[List])
 
   def destination(id: UUID): IO[Option[DestinationDto]] =
     tx((destSql ++ fr"where d.id = $id").query[DestRow].map(destDto).option)
 
-  /** 送るための内容（種類・URL・暗号化した署名の鍵）。 */
-  def destinationRow(id: UUID): IO[Option[(String, String, Option[String], Option[UUID])]] =
-    tx(sql"select kind, url, secret, target_user_id from alert_destination where id = $id".query[(
-      String,
-      String,
-      Option[String],
-      Option[UUID]
-    )].option)
+  /** 送るための内容（種類・URL・暗号化した URL・暗号化した署名の鍵・宛先の人）。 */
+  def destinationRow(id: UUID): IO[Option[DestinationRow]] =
+    tx(sql"select kind, coalesce(url, ''), url_enc, secret, target_user_id from alert_destination where id = $id"
+      .query[DestinationRow].option)
 
   /** アラートのプッシュ通知を受け取る人: ルールを作った人と、通知先（stui の DM）の宛先の人。 */
   def pushRecipients(rule: RuleRow): IO[List[UUID]] =
@@ -333,17 +349,29 @@ final class AlertStore(xa: Transactor[IO]) extends TxStore(xa) {
              where id = any(${rule.destinationIds.toArray}) and kind = ${DestinationKind.StuiDm} and target_user_id is not null"""
       .query[UUID].to[List]).map(us => (rule.createdById.toList ++ us).distinct)
 
-  def createDestination(r: DestinationReq, secret: Option[String], by: UUID): IO[UUID] = {
-    val id = UUID.randomUUID()
-    tx(sql"""insert into alert_destination (id, name, kind, url, secret, created_by, target_user_id)
-             values ($id, ${r.name}, ${r.kind}, ${r.url}, $secret, $by, ${r.targetUserId})""".update.run)
-      .as(id)
-  }
+  /**
+   * 作る. id は呼ぶ側で決める（暗号化の文脈に使うため）. urlEnc は暗号化した URL（あれば平文の url は持たない）、secret は暗号化した署名の鍵.
+   */
+  def createDestination(id: UUID, r: DestinationReq, urlEnc: Option[String], secret: Option[String], by: UUID)
+    : IO[UUID] =
+    tx(sql"""insert into alert_destination (id, name, kind, url, url_enc, secret, created_by, target_user_id)
+             values ($id, ${r.name}, ${r.kind}, ${plainUrl(r, urlEnc)}, $urlEnc, $secret, $by, ${r.targetUserId})"""
+      .update.run).as(id)
 
-  /** secret: None は変えない、Some(None) は外す。 */
-  def updateDestination(id: UUID, r: DestinationReq, secret: Option[Option[String]]): IO[Boolean] = tx {
+  /** urlEnc があれば平文の url は持たない（null）. */
+  private def plainUrl(r: DestinationReq, urlEnc: Option[String]): Option[String] = Option.when(urlEnc.isEmpty)(r.url)
+
+  /** urlEnc は暗号化した URL（あれば平文の url は null にする）. secret: None は変えない、Some(None) は外す。 */
+  def updateDestination(id: UUID, r: DestinationReq, urlEnc: Option[String], secret: Option[Option[String]])
+    : IO[Boolean] = tx {
     val sets =
-      List(fr"name = ${r.name}", fr"kind = ${r.kind}", fr"url = ${r.url}", fr"target_user_id = ${r.targetUserId}") ++
+      List(
+        fr"name = ${r.name}",
+        fr"kind = ${r.kind}",
+        fr"url = ${plainUrl(r, urlEnc)}",
+        fr"url_enc = $urlEnc",
+        fr"target_user_id = ${r.targetUserId}"
+      ) ++
         secret.map(s => fr"secret = $s").toList
     (fr"update alert_destination" ++ Sql.set(sets) ++ fr"where id = $id").update.run.map(_ > 0)
   }
@@ -357,8 +385,8 @@ final class AlertStore(xa: Transactor[IO]) extends TxStore(xa) {
   /** 送信待ちを取り出して送り、結果を記録する（取り出しから記録までを1つのトランザクションで。ほかのノードは SKIP LOCKED で飛ばす）。 */
   def processDeliveries(limit: Int)(send: DeliveryRow => IO[OutboxResult]): IO[Int] =
     processEach(
-      sql"""select d.id, d.attempts, x.kind, x.url, x.secret, e.state, e.value, e.hits, e.message, e.at, r.id, r.name, r.op, r.threshold,
-                   r.stream_type, r.stream, x.target_user_id
+      sql"""select d.id, d.attempts, x.kind, coalesce(x.url, ''), x.secret, e.state, e.value, e.hits, e.message, e.at, r.id, r.name, r.op, r.threshold,
+                   r.stream_type, r.stream, x.target_user_id, x.id, x.url_enc
             from alert_delivery d join alert_event e on e.id = d.event_id join alert_rule r on r.id = e.rule_id
             join alert_destination x on x.id = d.destination_id
             where d.status = 'pending' and d.next_at <= now() order by d.next_at limit $limit for update of d skip locked""".query[

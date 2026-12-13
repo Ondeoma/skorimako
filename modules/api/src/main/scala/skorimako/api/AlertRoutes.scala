@@ -194,10 +194,12 @@ final class AlertRoutes(store: AlertStore,
             err(ErrorCode.ChannelCreateAdminOnly)
           case Right(v) =>
             withChannel(s, v)(v =>
-              store.createDestination(v, v.secret.map(_.trim).filter(_.nonEmpty).map(box.encrypt), s.user.id).flatMap(
-                id =>
+              IO(UUID.randomUUID()).flatMap { id =>
+                val secret =
+                  v.secret.map(_.trim).filter(_.nonEmpty).map(box.encrypt(_, SecretBox.destinationSecret(id)))
+                store.createDestination(id, v, sealedUrl(id, v), secret, s.user.id) *>
                   audit(users, s, "destination.create", Some(id.toString)) *> store.destination(id).flatMap(Created(_))
-              )
+              }
             )
         }
       )
@@ -205,23 +207,40 @@ final class AlertRoutes(store: AlertStore,
 
   private def putDestination(req: Request[IO], id: UUID): IO[Response[IO]] =
     authed(req)(s =>
-      body[DestinationReq](req)(r =>
-        destOk(r) match {
-          case Left(e) => err(ErrorCode.InvalidInput, e)
-          case Right(v) if !canManage(s, v.kind, v.targetUserId) => err(ErrorCode.ChannelUpdateAdminOnly)
-          case Right(v) =>
-            // secret: 省略なら変えない、空の文字列なら外す
-            val secret = v.secret.map(x => Option(x.trim).filter(_.nonEmpty).map(box.encrypt))
-            withChannel(s, v)(v =>
-              store.updateDestination(id, v, secret).flatMap {
-                case false => err(ErrorCode.ChannelNotFound)
-                case true => audit(users, s, "destination.update", Some(id.toString)) *>
-                    store.destination(id).flatMap(Ok(_))
-              }
-            )
-        }
+      body[DestinationReq](req)(r0 =>
+        keepUrl(id, r0).flatMap(r =>
+          destOk(r) match {
+            case Left(e) => err(ErrorCode.InvalidInput, e)
+            case Right(v) if !canManage(s, v.kind, v.targetUserId) => err(ErrorCode.ChannelUpdateAdminOnly)
+            case Right(v) =>
+              // secret: 省略なら変えない、空の文字列なら外す
+              val secret =
+                v.secret.map(x =>
+                  Option(x.trim).filter(_.nonEmpty).map(box.encrypt(_, SecretBox.destinationSecret(id)))
+                )
+              withChannel(s, v)(v =>
+                store.updateDestination(id, v, sealedUrl(id, v), secret).flatMap {
+                  case false => err(ErrorCode.ChannelNotFound)
+                  case true => audit(users, s, "destination.update", Some(id.toString)) *>
+                      store.destination(id).flatMap(Ok(_))
+                }
+              )
+          }
+        )
       )
     )
+
+  /** URL そのものが鍵の種類なら、URL を暗号化する（DB には暗号文だけを持つ）。 */
+  private def sealedUrl(id: UUID, v: DestinationReq): Option[String] =
+    Option.when(DestinationKind.secretUrl(v.kind))(box.encrypt(v.url, SecretBox.destinationUrl(id)))
+
+  /** 伏せた URL（SecretBox.maskUrl）のまま保存されたら、今の URL に戻す（同じ種類のときだけ）。 */
+  private def keepUrl(id: UUID, r: DestinationReq): IO[DestinationReq] =
+    if !DestinationKind.secretUrl(r.kind) then IO.pure(r)
+    else
+      store.destinationRow(id).map(_.filter(_.kind == r.kind).flatMap(d =>
+        d.urlEnc.fold(Option(d.url))(box.decrypt(_, SecretBox.destinationUrl(id)))
+      ).fold(r)(u => r.copy(url = sbirds.auth.SecretBox.unmaskUrl(r.url.trim, u))))
 
   private def deleteDestination(req: Request[IO], id: UUID): IO[Response[IO]] =
     authed(req)(s =>
@@ -328,6 +347,8 @@ object AlertRoutes {
             (),
             "URL は http:// か https:// で始めてください"
           )
+          // 伏せた URL（一覧・詳細で返す形）は、今の URL に戻せないとき（新しく作る・種類を変える）は受け付けない
+          _ <- Either.cond(!url.contains('…'), (), "URL を入れ直してください（伏せた URL のままでは保存できません）")
           _ <- Either.cond(Uri.fromString(url).isRight, (), "URL が正しくありません")
         } yield url
       case _ => Left("種類が正しくありません")

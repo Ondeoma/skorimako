@@ -243,6 +243,10 @@ skorimako はチームのためのオブザーバビリティ基盤です（ロ�
 - ノード間の問い合わせ（`/internal/buffer`）は署名（APP_SECRET の HMAC・120 秒以内）で守る。同じ URL は期限まで使えるので、前段のプロキシで外から閉じる
   （[haproxy.cfg](../deploy/vm/haproxy.cfg)）。
 - 監査ログ: ログイン・APIキー・ストリーム・アラート・通知先・ダッシュボード・RUM のアプリ・ユーザー・エラーの状態とエラーの通知の設定の変更。
+- 秘密の値の暗号化: 通知先の受信 Webhook の URL（stui・Slack 互換. `alert_destination.url_enc`）・Webhook の署名の鍵（`alert_destination.secret`）・
+  stui の連携のトークン（`integration_token.token_enc`）は、sbirds-lib の `SecretBox`（v2. 鍵は `APP_SECRET`、前の鍵は `APP_SECRET_PREVIOUS`）で暗号化し、
+  表・列・行の ID を文脈（AAD）にする（ほかの行に写した暗号文は開けない）。受信 Webhook の URL は一覧・詳細でホストと末尾 4 文字だけを返し、
+  伏せたまま保存されたら今の URL のままにする。起動のときに 1 台だけが、平文の URL を暗号化して移し、前の形式・前の鍵の値を書き直す（lib の `SecretRewrap`. 列は `DestinationSecrets`）。
 
 ## 8.1 stui との連携
 

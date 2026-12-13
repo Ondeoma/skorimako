@@ -93,7 +93,9 @@ final case class ErrorDeliveryRow(id: UUID,
                                   groupId: UUID,
                                   event: String,
                                   title: String,
-                                  body: String)
+                                  body: String,
+                                  destinationId: UUID,
+                                  urlEnc: Option[String])
 
 /** エラーの集約の保存（種類・時間ごとの回数・版ごとの回数・例・通知）。 */
 final class ErrorStore(xa: Transactor[IO]) extends TxStore(xa) {
@@ -369,7 +371,8 @@ final class ErrorStore(xa: Transactor[IO]) extends TxStore(xa) {
   /** 送信待ちを取り出して送り、結果を記録する（アラートの送信待ちと同じ再試行）。 */
   def processDeliveries(limit: Int)(send: ErrorDeliveryRow => IO[OutboxResult]): IO[Int] =
     processEach(
-      sql"""select d.id, d.attempts, x.kind, x.url, x.secret, x.target_user_id, d.group_id, d.event, d.title, d.body
+      sql"""select d.id, d.attempts, x.kind, coalesce(x.url, ''), x.secret, x.target_user_id, d.group_id, d.event, d.title, d.body,
+                   x.id, x.url_enc
             from error_delivery d join alert_destination x on x.id = d.destination_id
             where d.status = 'pending' and d.next_at <= now() order by d.next_at limit $limit for update of d skip locked"""
         .query[ErrorDeliveryRow].to[List]

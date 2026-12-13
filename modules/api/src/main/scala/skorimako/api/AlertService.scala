@@ -280,7 +280,7 @@ final class AlertService(store: AlertStore,
   }
 
   def send(d: DeliveryRow): IO[OutboxResult] =
-    notifier.send(NoticeTarget(d.id, d.kind, d.url, d.secret, d.targetUserId), notice(d))
+    notifier.send(NoticeTarget(d.id, d.destinationId, d.kind, d.url, d.urlEnc, d.secret, d.targetUserId), notice(d))
 
   /** 通知先を試す（その場で送り、結果を返す）。 */
   def test(dest: UUID): IO[Either[String, String]] =
@@ -289,13 +289,13 @@ final class AlertService(store: AlertStore,
       case Some(_) =>
         store.destinationRow(dest).flatMap {
           case None => IO.pure(Left("通知先が見つかりません"))
-          case Some((kind, url, secret, target)) =>
+          case Some(row) =>
             val d = DeliveryRow(
               UUID.randomUUID(),
               0,
-              kind,
-              url,
-              secret,
+              row.kind,
+              row.url,
+              row.secret,
               "test",
               Some(1),
               Json.arr(),
@@ -307,7 +307,9 @@ final class AlertService(store: AlertStore,
               0,
               StreamType.Logs,
               "default",
-              target
+              row.targetUserId,
+              dest,
+              row.urlEnc
             )
             send(d).map {
               case OutboxResult.Sent => Right("送りました")

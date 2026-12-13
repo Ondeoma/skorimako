@@ -62,10 +62,9 @@ object Config {
         case _ => Left("OIDC_ISSUER・OIDC_CLIENT_ID・OIDC_CLIENT_SECRET を設定してください（開発中は DEV_LOGIN=true で省略できます）")
       }
       secret <- opt("APP_SECRET") match {
-        case Some(s) if s.length >= 16 => Right(s)
-        case Some(_) => Left("APP_SECRET は16文字以上にしてください")
-        case None if devLogin => Right("skorimako-development-secret")
-        case None => Left("APP_SECRET（16文字以上の秘密の値）を設定してください")
+        case Some(s) => sbirds.auth.SecretBox.checkSecret(s)
+        case None if devLogin => Right("skorimako-development-secret-0123456789")
+        case None => Left("APP_SECRET（32文字以上の乱数）を設定してください")
       }
       _ <- Either.cond(
         opt("S3_ENDPOINT").isDefined || opt("STORAGE_DIR").isDefined,

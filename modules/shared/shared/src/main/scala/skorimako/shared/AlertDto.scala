@@ -186,6 +186,9 @@ object DestinationKind {
     }
   }
 
+  /** URL そのものが鍵の種類（受信 Webhook）. URL は暗号化して持ち、一覧・詳細では伏せて返す（sbirds.auth.SecretBox.maskUrl）. */
+  def secretUrl(k: String): Boolean = k == Stui || k == Slack
+
   /** 種類の名前. stui は stui の表示名（画面では AppNames.nameOf("stui")）. */
   def label(k: String, stui: String = "stui"): String = k match {
     case Stui => s"$stui（受信 Webhook）"

@@ -67,7 +67,7 @@
 1. 開発機で `scripts/dist.sh` → `dist/`（`lib/*.jar` と `static/`）を各 VM の `/opt/skorimako/releases/<日付>/` に置き、`/opt/skorimako/current` をシンボリックリンクで向ける。
 2. `useradd -r -s /usr/sbin/nologin skorimako`、`install -d -o skorimako /var/lib/skorimako`（`DATA_DIR`。SSD を推奨）。
    [skorimako.env](../deploy/vm/skorimako.env) を `/etc/skorimako/skorimako.env`（0600）に、[skorimako.service](../deploy/vm/skorimako.service) を
-   `/etc/systemd/system/` に置き、`NODE_ID` をノードごとに変える。`APP_SECRET` は3台共通の長いランダム値（`openssl rand -base64 32`）。
+   `/etc/systemd/system/` に置き、`NODE_ID` をノードごとに変える。`APP_SECRET` は3台共通の長いランダム値（32文字以上。`openssl rand -base64 48`）。
 3. `systemctl enable --now skorimako`。初回起動時に1台が DB マイグレーションを行う（他は Flyway のロック待ち）。
 4. 確認: `curl http://10.0.0.11:8080/healthz` → `ok node1`。
 
@@ -115,7 +115,8 @@ service:
 | `DATABASE_URL`・`DATABASE_USER`・`DATABASE_PASSWORD` | （必須） | PostgreSQL |
 | `OIDC_ISSUER`・`OIDC_CLIENT_ID`・`OIDC_CLIENT_SECRET`・`OIDC_GROUPS_CLAIM` | | OIDC（開発中は `DEV_LOGIN=true` で省略） |
 | `ADMIN_GROUPS` | | 管理者にする IdP のグループ（カンマ区切り） |
-| `APP_SECRET` | （必須） | 秘密の値の暗号化（16文字以上、全ノード共通） |
+| `APP_SECRET` | （必須） | 秘密の値の暗号化とノード間の署名（32文字以上の乱数、全ノード共通。`openssl rand -base64 48` など） |
+| `APP_SECRET_PREVIOUS` | （なし） | 前の `APP_SECRET`（入れ替えのときだけ。カンマ区切りで複数可）。読むときだけ使い、起動のときに今の鍵で書き直す。ログに `[secret-rewrap]` が出て書き直しが済んだら外す |
 | `S3_ENDPOINT`・`S3_REGION`・`S3_BUCKET`・`S3_ACCESS_KEY`・`S3_SECRET_KEY`・`S3_PATH_STYLE`・`S3_PREFIX` | | S3 互換ストレージ |
 | `STORAGE_DIR` | | S3 の代わりのローカルのディレクトリ（1台だけで動かすとき。冗長化はできない） |
 | `DATA_DIR` | `./data` | ノードの手元のディレクトリ（WAL・キャッシュ・一時ファイル） |

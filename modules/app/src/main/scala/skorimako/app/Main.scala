@@ -58,10 +58,10 @@ object Main extends IOApp.Simple {
         hookHttp <- NetGuard.client(cfg.api.webhookPolicy)
         users = new UserStore(xa)
         streams = new StreamStore(xa)
-        alerts = new AlertStore(xa)
+        box = SecretBox(cfg.appSecret, sbirds.auth.SecretBox.previous(sys.env.get("APP_SECRET_PREVIOUS")))
+        alerts = new AlertStore(xa, DestinationSecrets.shownUrl(box))
         apps = new AppStore(xa)
         lock = new JobLock(xa, cfg.nodeId)
-        box = SecretBox(cfg.appSecret)
         oidc <- Resource.eval(cfg.oidc.traverse(OidcClient.create(_, http)))
         objects <- objectStore(cfg)
         stats = new Stats
@@ -135,6 +135,8 @@ object Main extends IOApp.Simple {
           maint.purgeLoop,
           maint.cacheLoop,
           purgeLoop(users, alerts, lock),
+          // 保存した秘密の値を今の形にする（平文の受信 Webhook の URL を暗号化し、前の形式・前の鍵の値を書き直す. 1 回だけ）
+          DestinationSecrets.run(xa, lock, box),
           errorPurgeLoop(errorStore, lock, cfg.api.retentionDays),
           transform.loop
         ) ++ Option.when(cfg.selfMonitor)(selfMon.loop).toList :+

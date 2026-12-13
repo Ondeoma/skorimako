@@ -25,7 +25,7 @@ x-app: &app
     DEV_LOGIN: "true"
     # 開発用のログインは既定で 127.0.0.1 でだけ待ち受けるので、ロードバランサーから届くよう明示する
     BIND_HOST: 0.0.0.0
-    APP_SECRET: ha-test-app-secret-0123456789
+    APP_SECRET: ha-test-app-secret-0123456789abcdef
     PUBLIC_URL: http://localhost:8102
     ADMIN_GROUPS: skorimako-admins
     S3_ENDPOINT: http://s3:3900
