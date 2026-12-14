@@ -47,6 +47,41 @@ final class QueryEngine(store: StreamStore,
   private def local(key: String): Path = cfg.cacheDir.resolve(key).normalize()
   private val liveDir = cfg.cacheDir.resolve("_live")
 
+  /**
+   * 検索が読んでいる手元のファイル（パス → 読んでいる検索の数）。キャッシュの掃除・purge は、ここにあるファイルを消さない
+   * （DuckDB が読んでいる途中のファイルを消すと、読み足りない・壊れたデータを読むことになる）。
+   */
+  private val pins = new java.util.concurrent.ConcurrentHashMap[Path, Integer]()
+
+  /** 検索 held が読むファイルとして印を付ける（検索の終わりに release で外す）。 */
+  private def pin(held: Ref[IO, List[Path]], ps: List[Path]): IO[Unit] =
+    (IO(ps.foreach(p => pins.merge(p, 1, (a, b) => a + b))) *> held.update(ps ++ _)).uncancelable
+
+  /** 検索の終わり: 印を外し、書き出す前の行の一時ファイルを消す。 */
+  private def release(held: Ref[IO, List[Path]]): IO[Unit] =
+    held.get.flatMap(ps =>
+      IO.blocking {
+        ps.foreach(p => pins.computeIfPresent(p, (_, n) => if n <= 1 then null else n - 1))
+        ps.filter(_.startsWith(liveDir)).foreach(p => scala.util.Try(Files.deleteIfExists(p)))
+      }
+    )
+
+  /** 読んでいる検索がなければ消す（印の確かめと消すのを、印を付けるのと同時に起きないようにまとめて行う）。消したら true。 */
+  private[engine] def deleteUnlessPinned(p: Path): Boolean = {
+    var deleted = false
+    pins.compute(
+      p,
+      (_, n) => {
+        if n == null then deleted = scala.util.Try(Files.deleteIfExists(p)).getOrElse(false)
+        n
+      }
+    )
+    deleted
+  }
+
+  /** 読んでいる検索があるか（テスト用）。 */
+  private[engine] def pinned(p: Path): Boolean = pins.containsKey(p)
+
   /** 書き出す前の行の集め方を決める（起動時に、ほかのノードへの問い合わせを含むものに替える）。 */
   def setLive(f: LiveRows): IO[Unit] = live.set(f)
 
@@ -62,13 +97,17 @@ final class QueryEngine(store: StreamStore,
     }
   }
 
-  /** ビュー（ストリームごとの Parquet の一覧と列）。temp は検索の後で消すファイル（書き出す前の行）。 */
+  /**
+   * ビュー（ストリームごとの Parquet の一覧と列）。読むファイル（キャッシュと、書き出す前の行の一時ファイル）には、
+   * 取ってくる前に印を付けて held に入れる（検索の後で release が外す）。
+   */
   private def views(v: Viewer,
                     streamType: String,
                     names: List[String],
                     start: Long,
                     end: Long,
-                    prune: Map[String, Set[String]]): IO[(List[DuckSession.View], Int, Long, List[Path])] =
+                    prune: Map[String, Set[String]],
+                    held: Ref[IO, List[Path]]): IO[(List[DuckSession.View], Int, Long)] =
     for {
       // 見られないストリームは、ないものと同じ（空のビュー）にする
       seen <- acl.filter(v, streamType, names)(identity)
@@ -80,6 +119,7 @@ final class QueryEngine(store: StreamStore,
       all <- store.filesFor(found.map(_._2.id), start, end)
       files = all.filter(f => Prune.keep(f.tags, prune))
       _ = stats.inc("skorimako_query_files_pruned_total", Map.empty, (all.size - files.size).toDouble)
+      _ <- pin(held, files.map(f => local(f.key)).distinct)
       local <- files.parTraverseN(8)(f => fetch(f).map(f -> _))
       buf <- live.get.flatMap(_(streamType, seen.toSet, start, end)).handleError(_ => Map.empty)
       vs <- rows.traverse {
@@ -87,7 +127,7 @@ final class QueryEngine(store: StreamStore,
           val fs = r.flatMap(x => fieldsById.get(x.id)).getOrElse(Nil)
           val parquet = local.collect { case (f, Some(p)) if r.exists(_.id == f.streamId) => p }
           buf.get(n).filter(_.nonEmpty) match {
-            case None => IO.pure((DuckSession.View(n, parquet, fs), None))
+            case None => IO.pure(DuckSession.View(n, parquet, fs))
             case Some(liveRows) =>
               // 書き出す前の行は、まだ登録していない列を含むことがある
               val inferred = liveRows.foldLeft(fs.map(f => f.name -> f.fieldType).toMap) {
@@ -97,11 +137,12 @@ final class QueryEngine(store: StreamStore,
                   }
               } - Columns.Timestamp
               val p = liveDir.resolve(UUID.randomUUID().toString + ".parquet")
-              IO.blocking { Files.createDirectories(liveDir); Duck.writeParquet(duck, liveRows, inferred, p) }
-                .as((DuckSession.View(n, parquet :+ p, inferred.toList.map(FieldDto(_, _)).sortBy(_.name)), Some(p)))
+              pin(held, List(p)) *>
+                IO.blocking { Files.createDirectories(liveDir); Duck.writeParquet(duck, liveRows, inferred, p) }
+                  .as(DuckSession.View(n, parquet :+ p, inferred.toList.map(FieldDto(_, _)).sortBy(_.name)))
           }
       }
-    } yield (vs.map(_._1), files.size, files.map(_.size).sum, vs.flatMap(_._2))
+    } yield (vs, files.size, files.map(_.size).sum)
 
   /** 利用者ごとの同時実行の枠（v.key ごとに cfg.perUser 本まで。超えた分は待つ）。key のない処理（サーバーの中）は対象外。 */
   private def userSlot(v: Viewer): Resource[IO, Unit] = v.key match {
@@ -159,10 +200,10 @@ final class QueryEngine(store: StreamStore,
                  prune: Map[String, Set[String]] = Map.empty)(f: DuckSession => A): IO[Either[String, (A, Int, Long)]] =
     (userSlot(v) *> sem.permit).use { _ =>
       IO.monotonic.flatMap { t0 =>
-        Resource.make(views(v, streamType, names.distinct, start, end, prune))((_, _, _, tmp) =>
-          IO.blocking(tmp.foreach(p => scala.util.Try(Files.deleteIfExists(p))))
+        Resource.make(Ref[IO].of(List.empty[Path]))(release).evalMap(held =>
+          views(v, streamType, names.distinct, start, end, prune, held)
         ).use {
-          (vs, nFiles, nBytes, _) =>
+          (vs, nFiles, nBytes) =>
             Resource.make(IO.blocking(DuckSession.open(duck, vs, start, end)))(s =>
               IO.blocking(s.close())
             ).use { s =>
@@ -538,8 +579,8 @@ final class QueryEngine(store: StreamStore,
         store.liveKeys(g.map(f => key(f._1))).map(alive => g.filterNot(f => alive.contains(key(f._1))))
       }.flatMap { orphans =>
         IO.blocking {
-          (stale ++ orphans).foreach((p, _, _) => scala.util.Try(Files.deleteIfExists(p)))
-          val gone = (stale ++ orphans).map(_._1).toSet
+          // 検索が読んでいるものは消さない（次の回に）
+          val gone = (stale ++ orphans).map(_._1).filter(deleteUnlessPinned).toSet
           val rest = files.filterNot(f => gone.contains(f._1))
           val total = rest.map(_._2).sum
           stats.set("skorimako_cache_bytes", Map.empty, total)
@@ -550,7 +591,7 @@ final class QueryEngine(store: StreamStore,
             var freed = 0L
             rest.sortBy(_._3).foreach {
               (p, size, _) =>
-                if cur > target && scala.util.Try(Files.deleteIfExists(p)).getOrElse(false) then {
+                if cur > target && deleteUnlessPinned(p) then {
                   cur -= size; freed += size
                 }
             }
@@ -560,7 +601,11 @@ final class QueryEngine(store: StreamStore,
       }
     }
 
-  def forgetCached(key: String): IO[Unit] = IO.blocking(Files.deleteIfExists(local(key))).void
+  /**
+   * 消したファイルのキャッシュを消す（purge から）。検索が読んでいる途中なら残す
+   * （DB からはもう消えているので、検索が終わった後のキャッシュの掃除で消える）。
+   */
+  def forgetCached(key: String): IO[Unit] = IO.blocking(deleteUnlessPinned(local(key))).void
 }
 
 object QueryEngine {

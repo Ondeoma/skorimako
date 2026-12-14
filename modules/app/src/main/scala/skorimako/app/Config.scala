@@ -169,7 +169,11 @@ object Config {
         ),
         duck = duck,
         maintenance =
-          MaintenanceConfig(retention, compactParallel = int("COMPACT_PARALLEL").filter(_ > 0).getOrElse(3)),
+          MaintenanceConfig(
+            retention,
+            compactParallel = int("COMPACT_PARALLEL").filter(_ > 0).getOrElse(3),
+            compactMaxFiles = int("COMPACT_MAX_FILES").filter(_ >= 2).getOrElse(1000)
+          ),
         nodeUrl = opt("NODE_URL").map(_.stripSuffix("/")),
         selfMonitor = !opt("SELF_MONITOR").contains("false"),
         errors = errorConfig

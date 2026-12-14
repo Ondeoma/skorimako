@@ -237,8 +237,8 @@ final class Ingester private (cfg: IngestConfig,
   private def recover: IO[Int] =
     IO.blocking {
       Files.createDirectories(walDir); Files.createDirectories(tmpDir)
-      // 前回の一時ファイルは要らない
-      Files.list(tmpDir).iterator().asScala.toList.foreach(p => scala.util.Try(Files.deleteIfExists(p)))
+      // 前回の一時ファイル（圧縮の途中のディレクトリを含む）は要らない
+      Files.list(tmpDir).iterator().asScala.toList.foreach(TempFiles.deleteTree)
       val segs =
         Files.list(walDir).iterator().asScala.filter(_.toString.endsWith(".wal")).toList.sortBy(_.getFileName.toString)
       var n = 0

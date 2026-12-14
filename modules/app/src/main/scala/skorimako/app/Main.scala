@@ -67,6 +67,10 @@ object Main extends IOApp.Simple {
         stats = new Stats
         acl <- Resource.eval(Acl.create(streams))
         transform <- Resource.eval(Transform.create(streams))
+        // 落ちたときに残った DuckDB の一時ファイルを片付ける（自分のノードの DATA_DIR だけ。DuckDB を使い始める前に）
+        _ <- Resource.eval(IO.blocking(Duck.cleanStale(cfg.duck)).flatMap(n =>
+          IO.whenA(n > 0)(sbirds.observe.Log.println(s"[skorimako] removed $n stale DuckDB temp file(s)"))
+        ))
         engine <- Resource.eval(QueryEngine.create(streams, objects, cfg.duck, cfg.query, acl, stats))
         // 止めるときは、たまっている行を書き出してから
         ingester <- Resource.make(Ingester.create(cfg.ingest, cfg.duck, streams, objects, stats))(_.shutdown)

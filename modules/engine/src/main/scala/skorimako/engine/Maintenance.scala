@@ -18,6 +18,7 @@ final case class MaintenanceConfig(
   compactOpenMinFiles: Int = 60, // まだ続いている時間は、取り込んだままのファイルがこれだけたまったらまとめる
   compactCloseGraceSeconds: Int = 900, // 時間が終わってからこれだけたったら、その時間のファイルを 1 つにまとめる
   compactParallel: Int = 3, // 同時にまとめる束の数（COMPACT_PARALLEL）
+  compactMaxFiles: Int = 1000, // 1 回にまとめるファイルの数の上限（COMPACT_MAX_FILES。多い束は次の回に続きをまとめる）
   budget: FiniteDuration = 20.minutes // 1 回の保守で続けて働く時間の上限（残りは次の回に）
 )
 
@@ -34,7 +35,11 @@ final class Maintenance(store: StreamStore,
                         nodeId: String,
                         tmpDir: Path) {
 
-  /** 圧縮を1回（ファイルの多い束から 100 束まで）。まとめたファイルの数。 */
+  /**
+   * 圧縮を1回（ファイルの多い束から 100 束まで。1 つの束は compactMaxFiles 個まで）。まとめたファイルの数。
+   * 上限で残ったファイルは次の回（drain の続き）にまとめる。まとめたものを S3 に置いてから、1 つのトランザクションで
+   * 元のファイルに削除の印を付けて新しいファイルを登録するので、途中で失敗しても元のファイルは消えない。
+   */
   def compact: IO[Int] =
     IO.realTime.map(_.toMicros).flatMap(now =>
       store.compactionGroups(
@@ -43,7 +48,8 @@ final class Maintenance(store: StreamStore,
         100,
         now,
         cfg.compactCloseGraceSeconds,
-        cfg.compactOpenMinFiles
+        cfg.compactOpenMinFiles,
+        math.max(2, cfg.compactMaxFiles)
       )
     ).flatMap(_.parTraverseN(math.max(1, cfg.compactParallel))(g =>
       // 1 つの束の失敗で、残りの束を止めない
@@ -74,45 +80,45 @@ final class Maintenance(store: StreamStore,
       case None => IO.pure(0)
       case Some(st) =>
         val dir = tmpDir.resolve("compact-" + java.util.UUID.randomUUID())
-        Resource.make(IO.blocking(Files.createDirectories(dir)))(d => IO.blocking(deleteTree(d))).use { d =>
-          for {
-            locals <- group.parTraverseN(8)(f =>
-              objects.download(f.key, d.resolve(s"${f.id}.parquet")).map(Option.when(_)(d.resolve(s"${f.id}.parquet")))
-            )
-            n <- if locals.exists(_.isEmpty) then
-              IO(SelfLog.warn(s"compaction skipped (missing object) for ${st.name}")).as(0)
-            else {
-              val out = d.resolve("out.parquet")
-              for {
-                merged <- IO.blocking(Duck.mergeParquet(duck, locals.flatten, out))
-                (rows, minTs, maxTs) = merged
-                key = Ingester.objectKey(st.streamType, st.name, minTs, nodeId, "c-")
-                size <- IO.blocking(Files.size(out))
-                _ <- objects.put(key, out)
-                ok <- store.replaceFiles(
-                  group,
-                  NewFile(
-                    st.id,
-                    key,
-                    minTs,
-                    maxTs,
-                    rows,
-                    size,
-                    group.map(_.level).max + 1,
-                    nodeId,
-                    Prune.mergeTags(group.map(_.tags))
+        Resource.make(IO.blocking(Files.createDirectories(dir)))(d => IO.blocking(TempFiles.deleteTree(d)).void).use {
+          d =>
+            for {
+              locals <- group.parTraverseN(8)(f =>
+                objects.download(
+                  f.key,
+                  d.resolve(s"${f.id}.parquet")
+                ).map(Option.when(_)(d.resolve(s"${f.id}.parquet")))
+              )
+              n <- if locals.exists(_.isEmpty) then
+                IO(SelfLog.warn(s"compaction skipped (missing object) for ${st.name}")).as(0)
+              else {
+                val out = d.resolve("out.parquet")
+                for {
+                  merged <- IO.blocking(Duck.mergeParquet(duck, locals.flatten, out))
+                  (rows, minTs, maxTs) = merged
+                  key = Ingester.objectKey(st.streamType, st.name, minTs, nodeId, "c-")
+                  size <- IO.blocking(Files.size(out))
+                  _ <- objects.put(key, out)
+                  ok <- store.replaceFiles(
+                    group,
+                    NewFile(
+                      st.id,
+                      key,
+                      minTs,
+                      maxTs,
+                      rows,
+                      size,
+                      group.map(_.level).max + 1,
+                      nodeId,
+                      Prune.mergeTags(group.map(_.tags))
+                    )
                   )
-                )
-                _ <- if ok then IO.unit else objects.delete(key) // ほかで先に消されていた
-              } yield if ok then group.size else 0
-            }
-          } yield n
+                  _ <- if ok then IO.unit else objects.delete(key) // ほかで先に消されていた
+                } yield if ok then group.size else 0
+              }
+            } yield n
         }
     }
-
-  private def deleteTree(p: Path): Unit =
-    if Files.exists(p) then
-      Files.walk(p).sorted(java.util.Comparator.reverseOrder()).forEach(x => Files.deleteIfExists(x))
 
   /** 保持期間を過ぎたものに削除の印を付ける（S3 から消すのは purgeLoop）。 */
   def expire: IO[Int] = IO.realTime.map(_.toMicros).flatMap(store.expire(cfg.retentionDays, _))

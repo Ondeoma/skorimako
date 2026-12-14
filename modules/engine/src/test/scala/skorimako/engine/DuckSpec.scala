@@ -4,6 +4,7 @@ import skorimako.core.*
 import skorimako.shared.*
 
 import java.nio.file.{Files, Path}
+import scala.jdk.CollectionConverters.*
 
 class DuckSpec extends munit.FunSuite {
 
@@ -97,5 +98,79 @@ class DuckSpec extends munit.FunSuite {
       p
     }
     assertEquals(Duck.mergeParquet(cfg, fs, dir.resolve("out.parquet")), (3L, 10L, 30L))
+  }
+
+  private def children(d: Path): List[Path] =
+    if !Files.isDirectory(d) then Nil
+    else {
+      val st = Files.list(d)
+      try st.iterator().asScala.toList
+      finally st.close()
+    }
+
+  test("一時ファイル: 開くたびに専用のディレクトリを使い、閉じると（失敗しても）消える") {
+    val dir = tmp()
+    val cfg = DuckConfig("256MB", 1, dir.resolve("duck"))
+    val a = Duck.open(cfg)
+    val b = Duck.open(cfg)
+    try {
+      assertNotEquals(a.tempDir, b.tempDir)
+      assertEquals(a.tempDir.getParent, cfg.tempDir)
+      val rs = a.conn.createStatement().executeQuery("SELECT current_setting('temp_directory')")
+      rs.next()
+      assertEquals(rs.getString(1), a.tempDir.toString)
+    } finally { a.close(); b.close() }
+    assertEquals(children(cfg.tempDir), Nil)
+    intercept[java.sql.SQLException](Duck.using(Duck.open(cfg))(_.createStatement().execute("SELECT * FROM nosuch")))
+    val s = DuckSession.open(cfg, List(DuckSession.View("empty", Nil, List(FieldDto("body", FieldType.Utf8)))), 0L, 1L)
+    assertEquals(children(cfg.tempDir).size, 1)
+    s.close()
+    // 書き出し（NDJSON を一時ディレクトリに書く）の後にも残らない
+    Duck.writeParquet(
+      cfg,
+      Seq(Row(1L, Map("n" -> Value.Int(1)))),
+      Map("n" -> FieldType.Int64),
+      dir.resolve("o.parquet")
+    )
+    assertEquals(children(cfg.tempDir), Nil)
+  }
+
+  test("一時ファイル: メモリに収まらない検索を同時に流しても、互いの一時ファイルを壊さない") {
+    val dir = tmp()
+    // メモリを小さくして、並べ替えを一時ファイルに書き出させる
+    val cfg = DuckConfig("64MB", 2, dir.resolve("duck"))
+    val n = 2000000L
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+    try {
+      val fs = (1 to 4).map(_ =>
+        pool.submit(() =>
+          Duck.using(Duck.open(cfg)) { c =>
+            val st = c.createStatement()
+            try {
+              val rs = st.executeQuery(
+                s"SELECT count(*), sum(i) FROM (SELECT i, md5(i::VARCHAR) || md5((i * 7)::VARCHAR) AS t FROM range($n) r(i) ORDER BY t)"
+              )
+              rs.next()
+              (rs.getLong(1), rs.getLong(2))
+            } finally st.close()
+          }
+        )
+      )
+      fs.foreach(f => assertEquals(f.get(), (n, n * (n - 1) / 2)))
+    } finally pool.shutdown()
+    assertEquals(children(cfg.tempDir), Nil)
+  }
+
+  test("一時ファイル: 起動のときに、前回の残りだけを片付ける") {
+    val dir = tmp()
+    val cfg = DuckConfig("256MB", 1, dir.resolve("duck"))
+    Files.createDirectories(cfg.tempDir.resolve(Duck.TempPrefix + "old"))
+    Files.writeString(cfg.tempDir.resolve(Duck.TempPrefix + "old/duckdb_temp_storage_S64K-0.tmp"), "x")
+    Files.writeString(cfg.tempDir.resolve("duckdb_temp_storage_S64K-0.tmp"), "x")
+    Files.writeString(cfg.tempDir.resolve("rows-123.ndjson"), "{}")
+    Files.writeString(cfg.tempDir.resolve("keep.txt"), "x")
+    assertEquals(Duck.cleanStale(cfg), 3)
+    assertEquals(children(cfg.tempDir).map(_.getFileName.toString), List("keep.txt"))
+    assertEquals(Duck.cleanStale(DuckConfig("256MB", 1, dir.resolve("nosuch"))), 0)
   }
 }

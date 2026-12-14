@@ -121,7 +121,7 @@ service:
 | `APP_SECRET_PREVIOUS` | （なし） | 前の `APP_SECRET`（入れ替えのときだけ。カンマ区切りで複数可）。読むときだけ使い、起動のときに今の鍵で書き直す。ログに `[secret-rewrap]` が出て書き直しが済んだら外す |
 | `S3_ENDPOINT`・`S3_REGION`・`S3_BUCKET`・`S3_ACCESS_KEY`・`S3_SECRET_KEY`・`S3_PATH_STYLE`・`S3_PREFIX` | | S3 互換ストレージ |
 | `STORAGE_DIR` | | S3 の代わりのローカルのディレクトリ（1台だけで動かすとき。冗長化はできない） |
-| `DATA_DIR` | `./data` | ノードの手元のディレクトリ（WAL・キャッシュ・一時ファイル） |
+| `DATA_DIR` | `./data` | ノードの手元のディレクトリ（WAL・キャッシュ・一時ファイル）。ノード（プロセス）ごとに分ける（ほかと共有しない） |
 | `NODE_ID` | ホスト名＋乱数 | ノードの名前（ログ・S3 のキー・ジョブのリース） |
 | `NODE_URL` | | ほかのノードからこのノードを呼ぶ URL（書き出す前の行をノードをまたいで検索に出す。1台なら不要） |
 | `BIND_HOST` | `0.0.0.0`（`DEV_LOGIN` のときは `127.0.0.1`） | HTTP の待ち受けるアドレス（OTLP/gRPC は変えない） |
@@ -141,7 +141,8 @@ service:
 | `MAX_INGEST_MB` | 32 | 取り込みの本文の上限（圧縮したまま。展開後は 256MB まで） |
 | `RETENTION_DAYS` | 30 | 保持期間の既定（ストリームごとに変えられる） |
 | `COMPACT_PARALLEL` | 3 | 保守で、小さなファイルを同時にまとめる束の数 |
-| `DUCKDB_MEMORY`・`DUCKDB_THREADS` | 2GB・4 | 1回の検索の DuckDB のメモリとスレッド |
+| `COMPACT_MAX_FILES` | 1000 | 1 回にまとめるファイルの数の上限（2 以上）。多い束は何回かに分けてまとめる。メモリの少ないノードでは小さくする |
+| `DUCKDB_MEMORY`・`DUCKDB_THREADS` | 2GB・4 | 1回の検索（書き出し・圧縮も）の DuckDB のメモリとスレッド。超えた分は `DATA_DIR/duck/duck-<UUID>/` の一時ファイルに逃がす |
 | `QUERY_CONCURRENCY` | 4 | ノードごとの同時の検索の数 |
 | `QUERY_PER_USER` | 2 | 1人の利用者（APIキーを含む）がノードごとに同時に動かせる検索の数。超えた分は順番を待つ（アラートの評価などサーバーの中の処理は対象外） |
 | `QUERY_TIMEOUT_SECONDS` | 60 | 1回の検索の上限 |
@@ -161,7 +162,17 @@ service:
 | `TIMEZONE` | Asia/Tokyo | 日付の区切り・画面の時刻の表示に使うタイムゾーン |
 | `STATIC_DIR` | | 画面（`dist/static`）を配信する |
 
-メモリの目安: Java のヒープ（`-Xmx`）とは別に、検索が `DUCKDB_MEMORY × QUERY_CONCURRENCY` まで、取り込みのバッファが行数に応じて使う。
+メモリの目安: Java のヒープ（`-Xmx`）とは別に、検索が `DUCKDB_MEMORY × QUERY_CONCURRENCY` まで、圧縮が `DUCKDB_MEMORY × COMPACT_PARALLEL` まで、
+取り込みのバッファが行数に応じて使う。
+
+手元の一時ファイル（`DATA_DIR` の下）:
+
+- `duck/duck-<UUID>/`: DuckDB を開くたび（検索・Parquet の書き出し・圧縮）に作る専用のディレクトリ。メモリに収まらない分の一時ファイル
+  （`duckdb_temp_storage_*.tmp`）と、書き出しの途中の `rows-*.ndjson` を置き、閉じると（失敗・取り消しでも）消す。
+  DuckDB は一時ファイルに決まった名前を使うので、同時に動く DuckDB で同じディレクトリを使うと互いのファイルを壊す（以前の版で JVM が落ちた原因）。
+- `tmp/`: 取り込みの書き出し・圧縮の作業場所。
+- 起動のときに、前回落ちて残った `duck/` の中の一時ディレクトリ・一時ファイルと `tmp/` の中身を消す。
+- `cache/`: 検索の Parquet のキャッシュ。キャッシュの掃除・purge は、検索が読んでいる途中のファイルを消さない（次の回に消す）。
 
 ## 5. 運用
 

@@ -8,7 +8,7 @@ Wants=network-online.target
 User=skorimako
 Group=skorimako
 EnvironmentFile=/etc/skorimako/skorimako.env
-# ヒープとは別に、検索（DuckDB）が DUCKDB_MEMORY × QUERY_CONCURRENCY までネイティブのメモリを使う
+# ヒープとは別に、DuckDB が DUCKDB_MEMORY × (QUERY_CONCURRENCY + COMPACT_PARALLEL) までネイティブのメモリを使う
 ExecStart=/usr/bin/java -Xms512m -Xmx2g -cp '/opt/skorimako/current/lib/*' skorimako.app.Main
 # 停止時は処理中のリクエストを少し待ってから終わる（他ノードがそのまま受ける）
 TimeoutStopSec=20

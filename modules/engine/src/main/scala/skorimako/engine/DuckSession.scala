@@ -12,7 +12,9 @@ import java.sql.{Connection, ResultSet, Statement}
  * 1回の検索のための DuckDB の接続。ストリームを同じ名前のビュー（時間の範囲で絞ったもの）として作ってから、
  * 外部のファイルへのアクセスを閉じ（ビューが読むファイルだけ許す）、設定を固定する。
  */
-final class DuckSession private (val conn: Connection) {
+final class DuckSession private (h: DuckHandle) {
+  private def conn: Connection = h.conn
+
   @volatile private var current: Option[Statement] = None
   @volatile private var cancelled = false
 
@@ -65,7 +67,8 @@ final class DuckSession private (val conn: Connection) {
     }
   }
 
-  def close(): Unit = conn.close()
+  /** 閉じる（専用の一時ディレクトリも消す）。 */
+  def close(): Unit = h.close()
 }
 
 object DuckSession {
@@ -74,9 +77,9 @@ object DuckSession {
   final case class View(name: String, files: Seq[Path], fields: List[FieldDto])
 
   def open(cfg: DuckConfig, views: List[View], start: Long, end: Long): DuckSession = {
-    val c = Duck.open(cfg, stream = true)
+    val h = Duck.open(cfg, stream = true)
     try {
-      val s = c.createStatement()
+      val s = h.conn.createStatement()
       try {
         views.foreach { v =>
           val typed = (FieldDto(Columns.Timestamp, FieldType.Int64) :: v.fields.filter(_.name != Columns.Timestamp))
@@ -98,10 +101,10 @@ object DuckSession {
         s.execute("SET enable_external_access = false")
         s.execute("SET lock_configuration = true")
       } finally s.close()
-      new DuckSession(c)
+      new DuckSession(h)
     } catch {
       case e: Throwable =>
-        c.close()
+        h.close()
         throw e
     }
   }

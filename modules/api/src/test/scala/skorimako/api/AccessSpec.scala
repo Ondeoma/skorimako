@@ -278,6 +278,28 @@ class AccessSpec extends CatsEffectSuite {
     } yield ()
   }
 
+  withEnv("purge・キャッシュの掃除は、検索が読んでいるファイルを消さない") { env =>
+    val name = s"pinned_${UUID.randomUUID().toString.take(8)}"
+    for {
+      st <- secretStream(env, StreamType.Logs, name, "svc")
+      files <- env.streams.filesFor(List(st.id), 0L, Long.MaxValue)
+      key = files.head.key
+      cached = env.files.getParent.resolve("cache").resolve(key)
+      r <- env.engine.session(admin, StreamType.Logs, List(name), now - 3600000000L, now) { s =>
+        // 検索の途中に purge が来ても、読んでいるファイルは残る
+        env.engine.forgetCached(key).unsafeRunSync()(using munitIORuntime)
+        (
+          Files.exists(cached),
+          s.query(s"""SELECT count(*) FROM "$name"""", 10).rows.head.head.asNumber.flatMap(_.toLong)
+        )
+      }
+      _ = assertEquals(r.map(_._1), Right((true, Some(1L))))
+      // 検索が終われば消せる
+      _ <- env.engine.forgetCached(key)
+      _ = assert(!Files.exists(cached))
+    } yield ()
+  }
+
   test("PromQL: 式は 10000 文字まで（読む前に断る）") {
     // 長さの確認は、ほかの部品を使う前に行う
     val routes = new PromRoutes(null, null, null, null, null)
