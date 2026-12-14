@@ -26,6 +26,9 @@ final class StuiRoutes(stui: StuiLink, publicUrl: String, val sessions: SessionA
 
   /** 連携の入口のうち skorimako で決めること（画面のセッションだけ・連携した・やめたことを監査ログに残す）。 */
   private object site extends LinkSite {
+
+    // 連携を始めた利用者の IdP の sub（相手に login_hint で渡し、トークンの持ち主と照らす）
+    def subOf(uid: UUID): IO[Option[String]] = stui.link.fold(IO.pure(Option.empty[String]))(_.store.subOf(uid))
     def publicUrl: String = StuiRoutes.this.publicUrl
     def link(p: String): Option[LinkClient] = stui.link
     def withUser(req: Request[IO])(f: UUID => IO[Response[IO]]): IO[Response[IO]] = sessionOnly(req)(s => f(s.user.id))

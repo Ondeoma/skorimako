@@ -31,6 +31,12 @@ final class OAuthRoutes(oauth: OAuthKeyStore, users: UserStore, sessions: Sessio
 
     def userId(s: AuthSession): UUID = s.user.id
 
+    // 許可の画面に出す名前と、連携元の login_hint と照らす IdP の sub
+    def account(uid: UUID): IO[Option[OAuthProvider.Account]] = oauth.account(uid)
+
+    def tokenOwner(req: Request[IO], c: OAuthClient, token: String): IO[Option[UUID]] =
+      oauth.keyOwner(Crypto.sha256(token), c.id)
+
     def consent(req: Request[IO], c: OAuthClient, s: AuthSession, scopes: List[String]): IO[OAuthProvider.Consent] = {
       val name = escape(c.name)
       val items =

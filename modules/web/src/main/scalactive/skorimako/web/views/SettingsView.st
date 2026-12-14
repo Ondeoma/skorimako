@@ -24,6 +24,8 @@ def mounted(s: State): Unit = {
     Router.query.v.get("result") match {
       case Some("connected") => Toasts.show(s"${AppNames.nameOf(p)} と連携しました")
       case Some("denied")    => Toasts.show(s"${AppNames.nameOf(p)} との連携は許可されませんでした", error = true)
+      case Some(sbirds.shared.LinkResult.AccountMismatch) =>
+        Toasts.show(sbirds.shared.LinkResult.accountMismatchMessage(AppNames.nameOf(p)), error = true)
       case _                 => Toasts.show(s"${AppNames.nameOf(p)} と連携できませんでした。もう一度お試しください", error = true)
     }
     Query.replace()

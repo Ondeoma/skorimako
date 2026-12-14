@@ -137,7 +137,9 @@ object Main extends IOApp.Simple {
           // 保存した秘密の値を今の形にする（平文の受信 Webhook の URL を暗号化し、前の形式・前の鍵の値を書き直す. 1 回だけ）
           DestinationSecrets.run(xa, lock, box),
           errorPurgeLoop(errorStore, lock, cfg.api.retentionDays),
-          transform.loop
+          transform.loop,
+          // 保存した連携のトークンが、連携を始めた利用者のものかを確かめる（別のアカウントで許可されたものを消す）
+          stuiCli.link.fold(IO.never)(l => sbirds.links.LinkAccountCheck.run(List(l), l.store.subOf(_), Some(lock)))
         ) ++ Option.when(cfg.selfMonitor)(selfMon.loop).toList :+
           // IdP（sruru）との 1 日 1 回の照らし合わせ（知らせの取りこぼしの保険. OIDC を使うときだけ）
           UserReconciler.optional(oidc, http, lock, idpEvents)(users.oidcSubs)
