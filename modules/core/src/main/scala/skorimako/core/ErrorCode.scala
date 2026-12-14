@@ -34,6 +34,7 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case UserNotFound extends ErrorCode("SKORIMAKO-1207", 404, "ユーザーが見つかりません")
   case ApiKeyIngestOnlyByToken
     extends ErrorCode("SKORIMAKO-1208", 403, "API キーから作れるのは、取り込みだけのキーです（管理者の admin スコープが要る. ほかは画面から作る）")
+  case ApiKeyStreamsInvalid extends ErrorCode("SKORIMAKO-1209", 400, "書けるストリームの指定が正しくありません")
   case IngestApiKeyRequired
     extends ErrorCode("SKORIMAKO-2001", 401, "APIキー（ingest スコープ）を Authorization: Bearer で送ってください")
   case IngestScopeRequired extends ErrorCode("SKORIMAKO-2002", 403, "このAPIキーでは取り込めません（ingest か write スコープが必要です）")
@@ -42,6 +43,8 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case IngestRateLimited extends ErrorCode("SKORIMAKO-2005", 429, "ストリームの取り込みの上限を超えました")
   case IngestBufferFull extends ErrorCode("SKORIMAKO-2006", 503, "取り込みが混み合っています。しばらく待ってから送ってください")
   case IngestStreamForbidden extends ErrorCode("SKORIMAKO-2007", 403, "このストリームには書き込めません（閲覧を制限したストリームです）")
+  case IngestStreamOutOfKeyScope
+    extends ErrorCode("SKORIMAKO-2008", 403, "このキーでは、このストリームに書き込めません（キーに決めた書けるストリームの範囲の外です）")
   case RumAppNotFound extends ErrorCode("SKORIMAKO-2010", 404, "アプリが見つかりません")
   case RumOriginNotAllowed extends ErrorCode("SKORIMAKO-2011", 403, "このサイトからは送れません")
   case StreamNotFound extends ErrorCode("SKORIMAKO-3001", 404, "ストリームが見つかりません")

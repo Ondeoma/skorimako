@@ -23,11 +23,21 @@ final class IngestService(ingester: Ingester,
       case Some(x) => Right(x)
     }
 
-  /** 認証した人の取り込み。閲覧を制限したストリームには、そのグループの人（と管理者）のキーだけが書ける。 */
+  /**
+   * 認証した人の取り込み。キーに書けるストリームの範囲があれば、その外のストリームには書けない。
+   * 閲覧を制限したストリームには、そのグループの人（と管理者）のキーだけが書ける。
+   * どちらも、1 つでも書けないストリームがあれば要求ごと断る（一部だけを受け付けない. 送り手は 403 を再送しない）。
+   */
   def ingestAs(s: AuthSession, streamType: String, batch: Batch): IO[Either[AppError, Int]] =
-    acl.firstHidden(s.viewer, streamType, batch.rows.keys).flatMap {
-      case Some(name) => IO.pure(Left(AppError(ErrorCode.IngestStreamForbidden, Some(s"ストリーム $name には書き込めません"))))
-      case None => ingest(streamType, batch)
+    batch.rows.keys.find(n => !s.canIngestTo(n)) match {
+      case Some(name) =>
+        IO.pure(Left(AppError(ErrorCode.IngestStreamOutOfKeyScope, Some(s"ストリーム $name はこのキーの範囲の外です"))))
+      case None =>
+        acl.firstHidden(s.viewer, streamType, batch.rows.keys).flatMap {
+          case Some(name) =>
+            IO.pure(Left(AppError(ErrorCode.IngestStreamForbidden, Some(s"ストリーム $name には書き込めません"))))
+          case None => ingest(streamType, batch)
+        }
     }
 
   /** 取り込む（RUM・自己監視など、認証の済んだ入口から）。たまりすぎていたら 503。 */

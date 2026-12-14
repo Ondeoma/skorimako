@@ -68,16 +68,17 @@ final class AuthRoutes(oidc: Option[OidcClient], users: UserStore, val sessions:
         r <- if u.disabled then err(ErrorCode.UserDisabled)
         else
           users.syncGroups(u.id, res.identity.groups) *>
-            AuthRoutes.this.loggedIn(u, "web", Some(res.idToken)).flatMap(c => AuthRoutes.this.redirect(back, Some(c)))
+            AuthRoutes.this.loggedIn(u, "web", Some(res.sessionClaims)).flatMap(c =>
+              AuthRoutes.this.redirect(back, Some(c))
+            )
       } yield r
   }
 
   private def postAuthLogout(req: Request[IO]): IO[Response[IO]] =
-    sessions.revoke(req).flatMap {
-      (idToken, c) =>
-        OidcLoginFlow.logoutRedirect(oidc, idToken, s"${cfg.publicUrl.stripSuffix("/")}/").flatMap { to =>
-          Ok(Json.obj("redirect" -> to.asJson)).map(_.addCookie(c))
-        }
+    sessions.revoke(req).flatMap { c =>
+      OidcLoginFlow.logoutRedirect(oidc, s"${cfg.publicUrl.stripSuffix("/")}/").flatMap { to =>
+        Ok(Json.obj("redirect" -> to.asJson)).map(_.addCookie(c))
+      }
     }
 
   private def postAuthDevLogin(req: Request[IO]): IO[Response[IO]] =
@@ -108,7 +109,7 @@ final class AuthRoutes(oidc: Option[OidcClient], users: UserStore, val sessions:
 
   private def safeReturn(s: Option[String]): String = sbirds.shared.SafePath.orElse(s)
 
-  private def loggedIn(u: skorimako.core.User, via: String, idToken: Option[String] = None): IO[ResponseCookie] =
-    sessions.issue(u, idToken).flatTap(_ => users.audit(Some(u.id), via, "auth.login", None, Json.obj()))
+  private def loggedIn(u: skorimako.core.User, via: String, claims: Option[String] = None): IO[ResponseCookie] =
+    sessions.issue(u, claims).flatTap(_ => users.audit(Some(u.id), via, "auth.login", None, Json.obj()))
 
 }

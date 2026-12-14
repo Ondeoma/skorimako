@@ -7,7 +7,7 @@ import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import sbirds.auth.Crypto
 import skorimako.auth.ApiKeys
-import skorimako.core.ErrorCode
+import skorimako.core.{ErrorCode, Names}
 import skorimako.db.*
 import skorimako.shared.*
 
@@ -23,6 +23,7 @@ final class UserRoutes(users: UserStore, val sessions: SessionAuth) extends Rout
     case req @ PATCH -> Root / "api" / "me" => patchMe(req)
     case req @ GET -> Root / "api" / "me" / "keys" => getMeKeys(req)
     case req @ POST -> Root / "api" / "me" / "keys" => postMeKeys(req)
+    case req @ PATCH -> Root / "api" / "me" / "keys" / UuidVar(id) => patchMeKey(req, id)
     case req @ DELETE -> Root / "api" / "me" / "keys" / UuidVar(id) => deleteMeKey(req, id)
     case req @ GET -> Root / "api" / "admin" / "users" => getAdminUsers(req)
     case req @ PATCH -> Root / "api" / "admin" / "users" / UuidVar(id) => patchAdminUser(req, id)
@@ -59,16 +60,66 @@ final class UserRoutes(users: UserStore, val sessions: SessionAuth) extends Rout
         else if r.name.trim.isEmpty then err(ErrorCode.NameRequired)
         else if scopes.isEmpty then err(ErrorCode.ApiKeyScopeRequired)
         else if scopes.contains(KeyScope.Admin) && !s.isAdmin then err(ErrorCode.ApiKeyAdminScopeAdminOnly)
-        else {
-          val (key, prefix) = ApiKeys.generate()
-          val exp = r.expiresInDays.filter(_ > 0).map(d => Instant.now().plusSeconds(d.toLong * 86400))
-          users.createKey(s.user.id, r.name.trim.take(100), prefix, Crypto.sha256(key), scopes, exp).flatMap { k =>
-            audit(users, s, "key.create", Some(k.id.toString), Json.obj("scopes" -> scopes.asJson)) *>
-              Created(CreatedKeyDto(key, k))
+        else
+          streamsOf(r.streams.getOrElse(Nil)) { streams =>
+            val (key, prefix) = ApiKeys.generate()
+            val exp = r.expiresInDays.filter(_ > 0).map(d => Instant.now().plusSeconds(d.toLong * 86400))
+            users.createKey(
+              s.user.id,
+              r.name.trim.take(100),
+              prefix,
+              Crypto.sha256(key),
+              scopes,
+              exp,
+              streams
+            ).flatMap {
+              k =>
+                audit(
+                  users,
+                  s,
+                  "key.create",
+                  Some(k.id.toString),
+                  Json.obj("scopes" -> scopes.asJson, "streams" -> streams.asJson)
+                ) *> Created(CreatedKeyDto(key, k))
+            }
           }
+      }
+    )
+
+  /** キーの名前・書けるストリームを変える（画面から. 自分のキーだけ）。監査には前後の範囲を残す。 */
+  private def patchMeKey(req: Request[IO], id: UUID): IO[Response[IO]] =
+    sessionOnly(req)(s =>
+      body[UpdateKeyReq](req) { r =>
+        val name = r.name.map(_.trim.take(100))
+        val streams = r.streams match {
+          case Some(raw) => Names.streamPrefixes(raw).map(Some(_))
+          case None => Right(None)
+        }
+        (name, streams) match {
+          case (Some(""), _) => err(ErrorCode.NameRequired)
+          case (_, Left(e)) => err(ErrorCode.ApiKeyStreamsInvalid, e)
+          case (_, Right(ps)) =>
+            users.keys(s.user.id).map(_.find(_.id == id)).flatMap {
+              case None => err(ErrorCode.ApiKeyNotFound)
+              case Some(before) =>
+                users.updateKey(s.user.id, id, name, ps).flatMap {
+                  case None => err(ErrorCode.ApiKeyNotFound)
+                  case Some(k) =>
+                    val detail = Json.obj(
+                      "name" -> name.asJson,
+                      "streams" -> ps.asJson,
+                      "streamsBefore" -> ps.map(_ => before.streams).asJson
+                    ).dropNullValues
+                    audit(users, s, "key.update", Some(id.toString), detail) *> Ok(k)
+                }
+            }
         }
       }
     )
+
+  /** 書けるストリームの範囲を確かめて揃える。 */
+  private def streamsOf(raw: List[String])(f: List[String] => IO[Response[IO]]): IO[Response[IO]] =
+    Names.streamPrefixes(raw).fold(e => err(ErrorCode.ApiKeyStreamsInvalid, e), f)
 
   private def deleteMeKey(req: Request[IO], id: UUID): IO[Response[IO]] =
     sessionOnly(req)(s =>

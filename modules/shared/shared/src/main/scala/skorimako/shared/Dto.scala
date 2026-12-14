@@ -97,10 +97,17 @@ final case class ApiKeyDto(id: UUID,
                            scopes: List[String],
                            createdAt: Timestamp,
                            expiresAt: Option[Timestamp],
-                           lastUsedAt: Option[Timestamp]) derives Encoder.AsObject, Decoder
+                           lastUsedAt: Option[Timestamp],
+                           streams: List[String]) derives Encoder.AsObject, Decoder
 
-final case class CreateKeyReq(name: String, scopes: List[String], expiresInDays: Option[Int]) derives Encoder.AsObject,
-    Decoder
+/** streams: 書けるストリームの名前の前方一致の並び（省略・空ならどのストリームにも書ける）。 */
+final case class CreateKeyReq(name: String,
+                              scopes: List[String],
+                              expiresInDays: Option[Int],
+                              streams: Option[List[String]] = None) derives Encoder.AsObject, Decoder
+
+/** キーの変更（省略した項目は変えない. streams を空にすると範囲なし）。 */
+final case class UpdateKeyReq(name: Option[String], streams: Option[List[String]]) derives Encoder.AsObject, Decoder
 
 /** 作ったときだけ key（平文）を返す. */
 final case class CreatedKeyDto(key: String, info: ApiKeyDto) derives Encoder.AsObject, Decoder

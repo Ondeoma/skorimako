@@ -39,8 +39,8 @@ final class SessionAuth(users: UserStore, cfg: ApiConfig) {
     if !ApiKeys.looksLike(token) then IO.pure(None)
     else
       users.findKey(Crypto.sha256(token), Instant.now()).map(_.map {
-        (u, gs, kid, scopes) =>
-          AuthSession(u, gs, isAdmin(u, gs), AuthVia.ApiKey(kid, scopes.flatMap(Scope.parse).toSet, mcp))
+        (u, gs, kid, scopes, streams) =>
+          AuthSession(u, gs, isAdmin(u, gs), AuthVia.ApiKey(kid, scopes.flatMap(Scope.parse).toSet, mcp, streams))
       })
 
   /** 別のユーザーとしての権限（stui の DM の宛先など）。 */
@@ -58,14 +58,15 @@ final class SessionAuth(users: UserStore, cfg: ApiConfig) {
         )).toOption.map(_.split(":", 2)).collect { case Array(_, p) => p }.getOrElse("")
     }.filter(ApiKeys.looksLike)
 
-  def issue(user: User, idToken: Option[String] = None): IO[ResponseCookie] =
-    cookie.issue((hash, expires) => users.createSession(hash, user.id, expires, idToken))
+  /** claims: OIDC でログインしたときの LoginResult.sessionClaims（ID トークンそのものは持たない）. */
+  def issue(user: User, claims: Option[String] = None): IO[ResponseCookie] =
+    cookie.issue((hash, expires) => users.createSession(hash, user.id, expires, claims))
 
-  /** sbirds のアプリの表示名（ログインしたときの ID トークンにある. API キーや開発用のログインでは空）. */
-  def appNames(req: Request[IO]): IO[Map[String, String]] = cookie.appNames(req)(users.sessionIdToken)
+  /** sbirds のアプリの表示名（ログインしたときに持った項目から. API キーや開発用のログインでは空）. */
+  def appNames(req: Request[IO]): IO[Map[String, String]] = cookie.appNames(req)(users.sessionClaims)
 
-  /** セッションを消す. IdP からもログアウトするための id_token（OIDC でログインしていたとき）と、Cookie を消す指示を返す. */
-  def revoke(req: Request[IO]): IO[(Option[String], ResponseCookie)] = cookie.revoke(req)(users.deleteSession)
+  /** セッションを消し、Cookie を消す指示を返す. */
+  def revoke(req: Request[IO]): IO[ResponseCookie] = cookie.revoke(req)(users.deleteSession)
 }
 
 object SessionAuth {

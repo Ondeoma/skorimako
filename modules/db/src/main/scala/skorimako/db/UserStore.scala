@@ -120,8 +120,9 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   // ---------------------------------------------------------------- セッション
 
-  def createSession(hash: Array[Byte], userId: UUID, expires: Instant, idToken: Option[String] = None): IO[Unit] = tx(
-    sql"insert into session (token_hash, user_id, expires_at, id_token) values ($hash, $userId, $expires, $idToken)".update.run.void
+  /** claims: OIDC でログインしたときの、アプリの一覧・アカウントの確かめに要る項目（LoginResult.sessionClaims）. */
+  def createSession(hash: Array[Byte], userId: UUID, expires: Instant, claims: Option[String] = None): IO[Unit] = tx(
+    sql"insert into session (token_hash, user_id, expires_at, sso_claims) values ($hash, $userId, $expires, $claims)".update.run.void
   )
 
   def findSession(hash: Array[Byte], now: Instant): IO[Option[(User, List[Group])]] = tx(
@@ -131,13 +132,14 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
     }
   )
 
-  /** セッションの id_token（OIDC でログインしたとき）. */
-  def sessionIdToken(hash: Array[Byte]): IO[Option[String]] =
-    tx(sql"select id_token from session where token_hash = $hash".query[Option[String]].option.map(_.flatten))
+  /** セッションに持った項目（OIDC でログインしたとき. AppNames.fromStored で読む）. */
+  def sessionClaims(hash: Array[Byte]): IO[Option[String]] =
+    tx(sql"select coalesce(sso_claims, id_token) from session where token_hash = $hash".query[Option[
+      String
+    ]].option.map(_.flatten))
 
-  /** セッションを消し、IdP からログアウトするための id_token を返す. */
-  def deleteSession(hash: Array[Byte]): IO[Option[String]] =
-    tx(sql"delete from session where token_hash = $hash returning id_token".query[Option[String]].option.map(_.flatten))
+  def deleteSession(hash: Array[Byte]): IO[Unit] =
+    tx(sql"delete from session where token_hash = $hash".update.run.void)
 
   def purgeExpired(now: Instant): IO[Unit] = tx(sql"delete from session where expires_at < $now".update.run *>
     sql"delete from login_state where created_at < now() - interval '1 hour'".update.run.void)
@@ -161,16 +163,27 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
                 prefix: String,
                 hash: Array[Byte],
                 scopes: List[String],
-                expires: Option[Instant]): IO[ApiKeyDto] = tx(
-    sql"""insert into api_key (id, user_id, name, prefix, key_hash, scopes, expires_at)
-          values (${UUID.randomUUID()}, $userId, $name, $prefix, $hash, ${scopes.toArray}, $expires)
-          returning id, name, prefix, scopes, created_at, expires_at, last_used_at""".query[ApiKeyDto].unique
+                expires: Option[Instant],
+                streams: List[String] = Nil): IO[ApiKeyDto] = tx(
+    (sql"""insert into api_key (id, user_id, name, prefix, key_hash, scopes, expires_at, streams)
+          values (${UUID.randomUUID()}, $userId, $name, $prefix, $hash, ${scopes.toArray}, $expires, ${streams.toArray})
+          returning """ ++ keyCols).query[ApiKeyDto].unique
   )
 
   def keys(userId: UUID): IO[List[ApiKeyDto]] = tx(
-    sql"""select id, name, prefix, scopes, created_at, expires_at, last_used_at from api_key
-          where user_id = $userId and revoked_at is null order by created_at desc""".query[ApiKeyDto].to[List]
+    (fr"select" ++ keyCols ++ fr"""from api_key
+          where user_id = $userId and revoked_at is null order by created_at desc""").query[ApiKeyDto].to[List]
   )
+
+  /** 自分の有効なキーの名前・書けるストリームを変える（None の項目は変えない）。無ければ None。 */
+  def updateKey(userId: UUID, id: UUID, name: Option[String], streams: Option[List[String]]): IO[Option[ApiKeyDto]] =
+    tx {
+      val sets = List(name.map(v => fr"name = $v"), streams.map(v => fr"streams = ${v.toArray}")).flatten
+      (fr"update api_key" ++ Sql.set(if sets.isEmpty then List(fr"name = name") else sets) ++
+        fr"where id = $id and user_id = $userId and revoked_at is null returning" ++ keyCols).query[ApiKeyDto].option
+    }
+
+  private def keyCols = fr"id, name, prefix, scopes, created_at, expires_at, last_used_at, streams"
 
   def revokeKey(userId: UUID, id: UUID): IO[Boolean] = tx(
     sql"update api_key set revoked_at = now() where id = $id and user_id = $userId and revoked_at is null".update.run.map(
@@ -179,18 +192,18 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
   )
 
   /** 有効なキー。最終使用日時は1分単位で記録する。 */
-  def findKey(hash: Array[Byte], now: Instant): IO[Option[(User, List[Group], UUID, List[String])]] = tx(
-    sql"""select k.id, k.user_id, k.scopes from api_key k join app_user u on u.id = k.user_id
+  def findKey(hash: Array[Byte], now: Instant): IO[Option[(User, List[Group], UUID, List[String], List[String])]] = tx(
+    sql"""select k.id, k.user_id, k.scopes, k.streams from api_key k join app_user u on u.id = k.user_id
           where k.key_hash = $hash and k.revoked_at is null and (k.expires_at is null or k.expires_at > $now) and not u.disabled and u.idp_revoked_at is null"""
-      .query[(UUID, UUID, List[String])].option.flatMap {
+      .query[(UUID, UUID, List[String], List[String])].option.flatMap {
         case None => none.pure[ConnectionIO]
-        case Some((kid, uid, scopes)) =>
+        case Some((kid, uid, scopes, streams)) =>
           for {
             _ <-
               sql"update api_key set last_used_at = $now where id = $kid and (last_used_at is null or last_used_at < $now - interval '1 minute')".update.run
             u <- findC(uid)
             gs <- groupsOf(uid)
-          } yield u.map(x => (x, gs, kid, scopes))
+          } yield u.map(x => (x, gs, kid, scopes, streams))
       }
   )
 

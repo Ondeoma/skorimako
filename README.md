@@ -32,7 +32,7 @@ OpenTelemetry Collector や SDK から送られたデータを、S3 互換スト
   **閲覧できるグループ**（IdP のグループで見られる人を絞る）
 - **検索の高速化**: ファイルごとに文字列の列の値の一覧を記録し、`列 = 値`・`列 IN (…)` の条件に合わないファイルは読まない
 - **自己監視**: skorimako 自身の取り込み・書き出し・検索・アラート・JVM をメトリクスとして、警告・エラーをログとして自分に取り込む（「skorimako 自身」のダッシュボード）
-- **API・AI**: ユーザーごとのスコープ付き APIキー（read・write・admin・ingest）、REST API（一覧は `GET /api/endpoints`）、
+- **API・AI**: ユーザーごとのスコープ付き APIキー（read・write・admin・ingest。キーごとに書けるストリームを名前の前方一致で絞れる）、REST API（一覧は `GET /api/endpoints`）、
   MCP（`POST /mcp`。ログ・メトリクス・トレースを AI から調べ、SQL・PromQL で集計し、サービスの関係とアラートの状態を見る。
   `list_errors`・`get_error`・`set_error_status` で「どんなエラーが・いつから・何回・どの版で・どのコードで」を調べ、状態を変える）。
   stui などがリンクの要約を読む OAuth（`/oauth/*`）と `POST /api/links/lookup`

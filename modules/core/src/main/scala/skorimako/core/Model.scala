@@ -47,11 +47,12 @@ final case class Group(id: UUID, name: String)
 enum AuthVia {
   case Session
 
-  /** APIキー。scopes はキーのスコープ、mcp は MCP 経由の呼び出し。 */
+  /** APIキー。scopes はキーのスコープ、mcp は MCP 経由の呼び出し、streams は書けるストリームの名前の前方一致（空ならどれでも）。 */
   case ApiKey(
     id: UUID,
     scopes: Set[Scope],
-    mcp: Boolean = false)
+    mcp: Boolean = false,
+    streams: List[String] = Nil)
 
   /** サーバーの中の処理（アラートの評価）。 */
   case System(
@@ -62,7 +63,7 @@ enum AuthVia {
 final case class AuthSession(user: User, groups: List[Group], isAdmin: Boolean, via: AuthVia = AuthVia.Session) {
 
   private def scopes: Option[Set[Scope]] = via match {
-    case AuthVia.ApiKey(_, s, _) => Some(s)
+    case AuthVia.ApiKey(_, s, _, _) => Some(s)
     case _ => None
   }
 
@@ -76,12 +77,18 @@ final case class AuthSession(user: User, groups: List[Group], isAdmin: Boolean, 
   /** 観測データを送れるか（ingest か write のキー）。 */
   def canIngest: Boolean = scopes.forall(s => s.contains(Scope.Ingest) || s.contains(Scope.Write))
 
+  /** 書けるストリームか（キーに範囲があれば、その名前の前方一致のどれか。範囲のないキー・Cookie のセッションはどれでも）。 */
+  def canIngestTo(stream: String): Boolean = via match {
+    case AuthVia.ApiKey(_, _, _, ps) if ps.nonEmpty => ps.exists(stream.startsWith)
+    case _ => true
+  }
+
   /** システム管理の操作ができるか（APIキーは admin スコープが必要）。 */
   def canAdmin: Boolean = isAdmin && scopes.forall(_.contains(Scope.Admin))
 
   def viaString: String = via match {
     case AuthVia.Session => "web"
-    case AuthVia.ApiKey(_, _, true) => "mcp"
+    case AuthVia.ApiKey(_, _, true, _) => "mcp"
     case _: AuthVia.ApiKey => "api"
     case AuthVia.System(k) => k
   }

@@ -9,7 +9,7 @@ import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 // 設定: プロフィール・画面の色・APIキー（取り込み・API・MCP）と、送り方の例
 case class State(name: RV[String] = RV(""), tz: RV[String] = RV("Asia/Tokyo"),
                  keys: RV[List[ApiKeyDto]] = RV(Nil), keyName: RV[String] = RV(""), scopes: RV[List[String]] = RV(List(KeyScope.Ingest)),
-                 days: RV[String] = RV(""), created: RV[Option[String]] = RV(None), tab: RV[String] = RV("collector"),
+                 days: RV[String] = RV(""), keyStreams: RV[String] = RV(""), created: RV[Option[String]] = RV(None), tab: RV[String] = RV("collector"),
                  integrations: RV[List[IntegrationDto]] = RV(Nil))
 
 def initState() = State()
@@ -47,9 +47,21 @@ def saveMe(s: State): Unit = Toasts.report(Api.patch[MeDto]("/api/me", UpdateMeR
 def toggleScope(s: State, sc: String): Unit = s.scopes := (if (s.scopes.v.contains(sc)) s.scopes.v.filterNot(_ == sc) else s.scopes.v :+ sc)
 def scopeOn(s: State, sc: String) = s.scopes.mapC(_.contains(sc))
 
+// 書けるストリームの範囲（前方一致. 空白・カンマ区切り）
+def prefixesOf(text: String): List[String] = text.split("[,\\s]+").toList.map(_.trim).filter(_.nonEmpty)
+def streamsLabel(k: ApiKeyDto): String = if (k.streams.isEmpty) "すべて" else k.streams.map(_ + "…").mkString(", ")
+
 def create(s: State): Unit =
-  Toasts.report(Api.post[CreatedKeyDto]("/api/me/keys", CreateKeyReq(s.keyName.v.trim, s.scopes.v, s.days.v.toIntOption).asJson)) { k =>
-    s.created := Some(k.key); s.keyName := ""; loadKeys(s)
+  Toasts.report(Api.post[CreatedKeyDto]("/api/me/keys", CreateKeyReq(s.keyName.v.trim, s.scopes.v, s.days.v.toIntOption, Some(prefixesOf(s.keyStreams.v))).asJson)) { k =>
+    s.created := Some(k.key); s.keyName := ""; s.keyStreams := ""; loadKeys(s)
+  }
+
+def editStreams(s: State, k: ApiKeyDto): Unit =
+  Dialog.prompt(s"APIキー「${k.name}」が書けるストリームの名前の頭（例: app- infra.）を、空白かカンマで区切って入れてください。空ならすべてのストリームに書けます。",
+                k.streams.mkString(" "), "変える", placeholder = "app- infra.") { t =>
+    Toasts.report(Api.patch[ApiKeyDto](s"/api/me/keys/${k.id}", UpdateKeyReq(None, Some(prefixesOf(t))).asJson)) { _ =>
+      Toasts.show("書けるストリームを変えました"); loadKeys(s)
+    }
   }
 
 def revoke(s: State, k: ApiKeyDto): Unit = Dialog.confirm(s"APIキー「${k.name}」を失効させますか？（このキーを使っている送り手・AI は使えなくなります）", "失効させる") {
@@ -170,10 +182,11 @@ def visibleScopes = Store.isAdmin.mapC(a => KeyScope.all.filter(sc => a || sc !=
       送り手には <b>ingest</b> だけのキーを使ってください（検索はできません）。</p>
     <div class="table-wrap" v-if="s.keys.mapC(_.nonEmpty)">
       <table class="list">
-        <thead><tr><th>名前</th><th>キー</th><th>スコープ</th><th>期限</th><th>最終使用</th><th></th></tr></thead>
+        <thead><tr><th>名前</th><th>キー</th><th>スコープ</th><th>書けるストリーム</th><th>期限</th><th>最終使用</th><th></th></tr></thead>
         <tbody>
           <tr v-for="k in s.keys" :key="k.id">
             <td>{{ k.name }}</td><td class="key">{{ k.prefix }}…</td><td class="small">{{ k.scopes.mkString(", ") }}</td>
+            <td class="small">{{ streamsLabel(k) }} <button class="small" @click="editStreams(s, k)">変える</button></td>
             <td class="small">{{ k.expiresAt.map(Fmt.dateTime).getOrElse("なし") }}</td><td class="small">{{ k.lastUsedAt.map(Fmt.ago).getOrElse("-") }}</td>
             <td><button class="small danger" @click="revoke(s, k)">失効</button></td>
           </tr>
@@ -184,6 +197,7 @@ def visibleScopes = Store.isAdmin.mapC(a => KeyScope.all.filter(sc => a || sc !=
       <label class="field"><span>名前</span><input type="text" v-model="s.keyName" placeholder="本番の Collector"></label>
       <div class="field"><span>スコープ</span>
         <label v-for="sc in visibleScopes" class="check"><input type="checkbox" :checked="scopeOn(s, sc)" @change="toggleScope(s, sc)"> <code>{{ sc }}</code> {{ KeyScope.label(sc) }}</label></div>
+      <label class="field"><span>書けるストリーム（名前の頭。空白・カンマ区切り。空ならすべて）</span><input type="text" v-model="s.keyStreams" placeholder="app- infra."></label>
       <label class="field"><span>有効期限（日。空ならなし）</span><input type="number" min="1" v-model="s.days"></label>
       <button type="submit" class="primary">APIキーを作る</button>
     </form>

@@ -15,6 +15,26 @@ class CoreSpec extends munit.FunSuite {
     assert(Names.stream("../x").isLeft)
   }
 
+  test("キーに書けるストリームの範囲: ストリーム名と同じ規則で揃え、前方一致で判定する") {
+    assertEquals(Names.streamPrefixes(List(" app- ", "Infra.", "", "app-")), Right(List("app-", "infra_")))
+    assertEquals(Names.streamPrefixes(Nil), Right(Nil))
+    assert(Names.streamPrefixes(List("a b")).isLeft)
+    assert(Names.streamPrefixes(List("../")).isLeft)
+    assert(Names.streamPrefixes((1 to Names.MaxStreamPrefixes + 1).map(i => s"p$i").toList).isLeft)
+
+    val u = User(java.util.UUID.randomUUID(), "s", "n", None, None, isAdmin = true, disabled = false, "UTC")
+    def key(ps: List[String]) =
+      AuthSession(u, Nil, isAdmin = true, AuthVia.ApiKey(java.util.UUID.randomUUID(), Set(Scope.Ingest), streams = ps))
+    val scoped = key(List("app-", "infra_"))
+    assert(scoped.canIngestTo("app-web"))
+    assert(scoped.canIngestTo("infra_db"))
+    assert(!scoped.canIngestTo("default"))
+    assert(!scoped.canIngestTo("ap"))
+    // 範囲のないキー（今までのキー）と Cookie のセッションは、どれにでも書ける（管理者でも範囲は効く）
+    assert(key(Nil).canIngestTo("default"))
+    assert(AuthSession(u, Nil, isAdmin = false).canIngestTo("default"))
+  }
+
   test("型を広げる・値を直す") {
     assertEquals(FieldTypes.widen("int64", "float64"), "float64")
     assertEquals(FieldTypes.widen("int64", "utf8"), "utf8")
