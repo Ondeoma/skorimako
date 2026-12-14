@@ -93,7 +93,7 @@ object Main extends IOApp.Simple {
           cfg.api.publicUrl,
           id => users.find(id).map(_.exists(_.active))
         )
-        pushStore = new sbirds.push.PushStore(xa)
+        pushStore = new sbirds.push.PushStore(xa, Some(box))
         push <- Resource.eval(PushService.create(
           pushStore,
           http,

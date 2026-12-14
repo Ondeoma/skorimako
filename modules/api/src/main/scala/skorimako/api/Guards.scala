@@ -26,7 +26,7 @@ object Guards {
 
   def apply(app: HttpRoutes[IO], cfg: ApiConfig): HttpRoutes[IO] = {
     // Origin（なければ Referer）と Sec-Fetch-Site を確かめる. "null"（サンドボックスの iframe など）も別のサイトとして扱う
-    val csrf = Csrf.Policy(cfg.publicUrl, devLocalhost = cfg.devLogin).copy(safeMethods = Csrf.SafeWithOptions)
+    val csrf = Csrf.Policy(cfg.publicUrl, devLocalhost = cfg.devLogin)
     // 本文を読む途中で上限を超えたとき（Content-Length がない要求など）も 413 にする
     val limited = BodyLimit(
       req => {
@@ -40,8 +40,7 @@ object Guards {
       hsts = SecurityHeaders.hsts(cfg.publicUrl.startsWith("https://")),
       referrer = Some("same-origin"),
       // 収集した値を大量に表示する画面なので、スクリプトは自分のサイトのものだけ（XSS の保険）
-      csp = Some(SecurityHeaders.FrameCsp + "; script-src 'self'"),
-      keepExisting = true
+      csp = Some(SecurityHeaders.FrameCsp + "; script-src 'self'")
     )
     SecurityHeaders(headers)(
       Csrf.routes(
