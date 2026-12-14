@@ -55,7 +55,7 @@ final case class NoticeTarget(deliveryId: UUID,
 final class Notifier(http: Client[IO],
                      box: SecretBox,
                      cfg: ApiConfig,
-                     stui: StuiClient,
+                     stui: StuiLink,
                      stats: Stats,
                      mailer: Option[sbirds.mail.Mailer]) {
 
@@ -79,10 +79,9 @@ final class Notifier(http: Client[IO],
           Json.fromString(s"${n.icon} *[${n.label}] ${n.name}*\n${n.detail}\n${n.where}  <${n.url}|${n.linkLabel}>")
       )
     case _ =>
-      Json.obj(
-        "username" -> Json.fromString("skorimako"),
-        "text" ->
-          Json.fromString(s"${n.icon} **[${n.label}] ${n.name}**\n${n.detail}\n${n.where}  [${n.linkLabel}](${n.url})")
+      sbirds.links.StuiClient.hookBody(
+        s"${n.icon} **[${n.label}] ${n.name}**\n${n.detail}\n${n.where}  [${n.linkLabel}](${n.url})",
+        "skorimako"
       )
   }
 

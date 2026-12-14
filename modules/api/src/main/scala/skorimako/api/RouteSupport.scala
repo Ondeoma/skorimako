@@ -5,8 +5,7 @@ import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import skorimako.core.*
 import skorimako.db.*
-import sbirds.http.{Errors, RouteHelpers}
-import sbirds.shared.AppError
+import sbirds.http.RouteHelpers
 
 /**
  * *Routes に共通の補助（エラー応答・認証）。本文・クエリ・パスの UUID・302 は sbirds.http.RouteHelpers。
@@ -15,16 +14,6 @@ trait RouteSupport extends RouteHelpers {
   protected def sessions: SessionAuth
 
   protected def bodyInvalid: sbirds.shared.ErrorCode = ErrorCode.RequestBodyInvalid
-
-  /** エラーの応答（コード付きでログに出る）. detail を省くとコードの既定の文言. */
-  protected def err(code: ErrorCode, detail: String | Null = null): IO[Response[IO]] =
-    Errors.respond(AppError(code, Option(detail)))
-
-  protected def fail(e: AppError): IO[Response[IO]] = Errors.respond(e)
-
-  protected def respond[A](r: Res[A])(f: A => IO[Response[IO]]): IO[Response[IO]] = r.flatMap(_.fold(fail, f))
-
-  protected def okJson[A: io.circe.Encoder](r: Res[A]): IO[Response[IO]] = respond(r)(a => Ok(a))
 
   /** 検索の結果（Left は 400）。 */
   protected def query[A: io.circe.Encoder](r: IO[Either[String, A]]): IO[Response[IO]] =

@@ -71,7 +71,7 @@ def lines(s: State) = computed {
   }
 }
 def nodeCls(s: State, n: Node) = s.selected.mapC(x => (if (x == n.name) "node sel" else "node") + (if (n.err) " err" else ""))
-private def esc(x: String): String = x.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+private def esc(x: String): String = sbirds.shared.Html.escape(x)
 
 /** 呼び出しの図（SVG の文字列）. */
 def svg(s: State) = computed {

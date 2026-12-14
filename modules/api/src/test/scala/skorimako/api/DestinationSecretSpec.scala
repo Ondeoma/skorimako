@@ -105,7 +105,7 @@ class DestinationSecretSpec extends CatsEffectSuite {
             new Stats
           )
           push <- PushService.create(new sbirds.push.PushStore(xa, None), hooks, cfg.publicUrl, _ => IO.unit)
-          stui = new StuiClient(None, new sbirds.links.IntegrationTokenStore(xa), hooks, box, cfg.publicUrl)
+          stui = new StuiLink(None, new sbirds.links.IntegrationTokenStore(xa), hooks, box)
           svc = new AlertService(alerts, engine, hooks, box, cfg, stui, new Stats, push)
           u <- users.upsert(s"test:${UUID.randomUUID()}", "通知先の管理者", None, None)
           _ <- users.update(u.id, Some(true), None)

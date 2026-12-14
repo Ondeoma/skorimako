@@ -4,7 +4,7 @@ import cats.effect.*
 import org.http4s.*
 import org.http4s.headers.Authorization
 import sbirds.auth.Crypto
-import sbirds.http.SessionCookie
+import sbirds.http.{SessionAuthBase, SessionCookie}
 import skorimako.auth.ApiKeys
 import skorimako.core.*
 import skorimako.db.*
@@ -14,41 +14,40 @@ import java.time.Instant
 import java.util.Base64
 
 /** 認証: Cookie のセッション、または `Authorization: Bearer <APIキー>`（取り込みは Basic のパスワードにキーを入れてもよい）。 */
-final class SessionAuth(users: UserStore, cfg: ApiConfig) {
-
-  private val cookie = new SessionCookie(cfg.cookieName, cfg.cookieSecure, cfg.sessionTtl)
+final class SessionAuth(users: UserStore, cfg: ApiConfig)
+  extends SessionAuthBase[AuthSession](
+    new SessionCookie(cfg.cookieName, cfg.cookieSecure, cfg.sessionTtl),
+    ApiKeys.looksLike
+  ) {
 
   private def isAdmin(u: User, gs: List[Group]) = u.isAdmin || gs.exists(g => cfg.adminGroups.contains(g.name))
 
-  def fromRequest(req: Request[IO]): IO[Option[AuthSession]] =
-    key(req) match {
-      case Some(token) =>
-        // MCP 経由の印は、サーバーの中で付けた属性だけを信用する（外から付けられるヘッダーは見ない）
-        val mcp = req.pathInfo.renderString.startsWith("/mcp") || req.attributes.contains(SessionAuth.McpCall)
-        fromKey(token, mcp)
-      case None =>
-        cookie.hash(req) match {
-          case None => IO.pure(None)
-          case Some(hash) =>
-            users.findSession(hash, Instant.now()).map(_.map((u, gs) => AuthSession(u, gs, isAdmin(u, gs))))
-        }
-    }
+  /** MCP 経由の印は、サーバーの中で付けた属性だけを信用する（外から付けられるヘッダーは見ない）. */
+  protected def findKey(hash: Array[Byte], req: Request[IO], now: Instant): IO[Option[AuthSession]] =
+    keyHolder(hash, now, req.pathInfo.renderString.startsWith("/mcp") || req.attributes.contains(SessionAuth.McpCall))
 
   /** APIキー（gRPC のメタデータなど、HTTP の要求でないところから）。 */
   def fromKey(token: String, mcp: Boolean = false): IO[Option[AuthSession]] =
-    if !ApiKeys.looksLike(token) then IO.pure(None)
-    else
-      users.findKey(Crypto.sha256(token), Instant.now()).map(_.map {
-        (u, gs, kid, scopes, streams) =>
-          AuthSession(u, gs, isAdmin(u, gs), AuthVia.ApiKey(kid, scopes.flatMap(Scope.parse).toSet, mcp, streams))
-      })
+    if !ApiKeys.looksLike(token) then IO.pure(None) else keyHolder(Crypto.sha256(token), Instant.now(), mcp)
+
+  private def keyHolder(hash: Array[Byte], now: Instant, mcp: Boolean): IO[Option[AuthSession]] =
+    users.findKey(hash, now).map(_.map { (u, gs, kid, scopes, streams) =>
+      AuthSession(u, gs, isAdmin(u, gs), AuthVia.ApiKey(kid, scopes.flatMap(Scope.parse).toSet, mcp, streams))
+    })
+
+  protected def findSession(hash: Array[Byte], now: Instant): IO[Option[AuthSession]] =
+    users.findSession(hash, now).map(_.map((u, gs) => AuthSession(u, gs, isAdmin(u, gs))))
+
+  protected def sessionClaims(hash: Array[Byte]): IO[Option[String]] = users.sessionClaims(hash)
+
+  protected def deleteSession(hash: Array[Byte]): IO[Unit] = users.deleteSession(hash)
 
   /** 別のユーザーとしての権限（stui の DM の宛先など）。 */
   def sessionFor(userId: java.util.UUID): IO[Option[AuthSession]] =
     users.withGroups(userId).map(_.map((u, gs) => AuthSession(u, gs, isAdmin(u, gs))))
 
   /** Bearer のキー、または Basic のパスワード（ユーザー名は何でもよい）のキー。 */
-  private def key(req: Request[IO]): Option[String] =
+  override protected def keyOf(req: Request[IO]): Option[String] =
     req.headers.get[Authorization].collect {
       case Authorization(Credentials.Token(AuthScheme.Bearer, t)) => t
       case Authorization(Credentials.Token(AuthScheme.Basic, t)) =>
@@ -61,12 +60,6 @@ final class SessionAuth(users: UserStore, cfg: ApiConfig) {
   /** claims: OIDC でログインしたときの LoginResult.sessionClaims（ID トークンそのものは持たない）. */
   def issue(user: User, claims: Option[String] = None): IO[ResponseCookie] =
     cookie.issue((hash, expires) => users.createSession(hash, user.id, expires, claims))
-
-  /** sbirds のアプリの表示名（ログインしたときに持った項目から. API キーや開発用のログインでは空）. */
-  def appNames(req: Request[IO]): IO[Map[String, String]] = cookie.appNames(req)(users.sessionClaims)
-
-  /** セッションを消し、Cookie を消す指示を返す. */
-  def revoke(req: Request[IO]): IO[ResponseCookie] = cookie.revoke(req)(users.deleteSession)
 }
 
 object SessionAuth {

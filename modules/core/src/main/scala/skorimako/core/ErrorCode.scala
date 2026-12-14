@@ -76,7 +76,6 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case PushServiceNotAllowed extends ErrorCode("SKORIMAKO-6001", 400, "このプッシュのサービスには送れません")
   case PushSubscriptionInvalid extends ErrorCode("SKORIMAKO-6002", 400, "購読の内容が正しくありません")
   case StuiNotConfigured extends ErrorCode("SKORIMAKO-6101", 404, "stui との連携が設定されていません")
-  case StuiStateMissing extends ErrorCode("SKORIMAKO-6102", 400, "state がありません")
   case StuiNotConnected extends ErrorCode("SKORIMAKO-6111", 409, "stui と連携していません（設定で連携してください）")
   case StuiConnectionExpired extends ErrorCode("SKORIMAKO-6112", 409, "stui との連携が切れています（設定で連携し直してください）")
   case StuiChannelsUnreadable extends ErrorCode("SKORIMAKO-6113", 502, "stui のチャンネルを読めませんでした")

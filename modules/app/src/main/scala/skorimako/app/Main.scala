@@ -8,7 +8,7 @@ import org.http4s.*
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import skorimako.api.*
-import sbirds.auth.{IdpDirectory, OidcClient, OidcConfig}
+import sbirds.auth.{OidcClient, OidcConfig}
 import skorimako.auth.SecretBox
 import skorimako.db.*
 import skorimako.engine.*
@@ -85,12 +85,11 @@ object Main extends IOApp.Simple {
         )
         sess = new SessionAuth(users, cfg.api)
         idpEvents = new IdpUserEvents(users)
-        stuiCli = new StuiClient(
+        stuiCli = new StuiLink(
           cfg.api.stui,
           new sbirds.links.IntegrationTokenStore(xa),
           http,
           box,
-          cfg.api.publicUrl,
           id => users.find(id).map(_.exists(_.active))
         )
         pushStore = new sbirds.push.PushStore(xa, Some(box))
@@ -160,7 +159,7 @@ object Main extends IOApp.Simple {
             new ErrorRoutes(errorStore, errorSvc, errorLinks, users, alerts, sess, acl).routes <+>
             new AppRoutes(apps, streams, users, sess).routes <+>
             new OAuthRoutes(new sbirds.oauth.OAuthKeyStore(xa, revokeOnReuse = true), users, sess, cfg.api).routes <+>
-            new StuiRoutes(stuiCli, sess, users).routes <+>
+            new StuiRoutes(stuiCli, cfg.api.publicUrl, sess, users).routes <+>
             new LinkRoutes(streams, alertSvc.access, apps, acl, sess, cfg.api).routes <+>
             new PushRoutes(pushStore, push.publicKey, sess).routes <+>
             peers.routes

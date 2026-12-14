@@ -74,7 +74,7 @@ class ErrorServiceSpec extends CatsEffectSuite {
       val users = new UserStore(xa)
       val box = SecretBox("0123456789abcdef0123456789abcdef")
       val cfg = ApiConfig(Set.empty, cookieSecure = false, "http://localhost")
-      val stui = new StuiClient(None, new sbirds.links.IntegrationTokenStore(xa), noHttp, box, cfg.publicUrl)
+      val stui = new StuiLink(None, new sbirds.links.IntegrationTokenStore(xa), noHttp, box)
       val notifier = new Notifier(noHttp, box, cfg, stui, new Stats, None)
       val svcName = s"svc-${UUID.randomUUID().toString.take(8)}"
       def deliveries(id: UUID): IO[List[String]] =

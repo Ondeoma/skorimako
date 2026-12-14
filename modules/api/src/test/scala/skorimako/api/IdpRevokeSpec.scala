@@ -4,14 +4,12 @@ import cats.effect.IO
 import doobie.implicits.*
 import doobie.postgres.implicits.*
 import io.circe.Json
-import io.circe.syntax.*
 import munit.CatsEffectSuite
 import org.http4s.*
-import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
 import org.http4s.dsl.io.*
 import org.http4s.implicits.*
-import sbirds.auth.{Crypto, OidcClient, OidcConfig}
+import sbirds.auth.Crypto
 import sbirds.devidp.FakeIdp
 import sbirds.http.UserEventRoutes
 import sbirds.db.{Database, DbConfig}
@@ -19,9 +17,8 @@ import sbirds.db.OutboxResult
 import skorimako.auth.{ApiKeys, SecretBox}
 import skorimako.db.UserStore
 
-import java.nio.charset.StandardCharsets
 import java.time.Instant
-import java.util.{Base64, UUID}
+import java.util.UUID
 import scala.concurrent.duration.*
 
 /**
@@ -170,12 +167,18 @@ class IdpRevokeSpec extends CatsEffectSuite {
     for {
       calls <- cats.effect.Ref.of[IO, Int](0)
       http = Client.fromHttpApp(HttpApp[IO](_ => calls.update(_ + 1) *> Ok()))
-      stui = new StuiClient(
-        Some(LinkService("stui", "http://stui.test", "skorimako", "secret")),
+      stui = new StuiLink(
+        Some(sbirds.links.LinkConfig(
+          "stui",
+          "http://stui.test",
+          "http://stui.test",
+          "skorimako",
+          "secret",
+          "read write"
+        )),
         new sbirds.links.IntegrationTokenStore(env.xa),
         http,
         SecretBox("0123456789abcdef0123456789abcdef"),
-        cfg.publicUrl,
         _ => IO.pure(false)
       )
       r <- stui.notify(UUID.randomUUID(), "x")

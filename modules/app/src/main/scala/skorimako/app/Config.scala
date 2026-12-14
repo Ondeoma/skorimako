@@ -99,7 +99,7 @@ object Config {
           cookieSecure = base.startsWith("https://"),
           publicUrl = base,
           devLogin = devLogin,
-          timezone = opt("TIMEZONE").getOrElse("Asia/Tokyo"),
+          timezone = opt("TIMEZONE").getOrElse(sbirds.http.TimeZones.Default),
           retentionDays = retention,
           flushSeconds = flush,
           maxIngestBytes = int("MAX_INGEST_MB").getOrElse(32).toLong * 1024 * 1024,
@@ -110,7 +110,14 @@ object Config {
           rumPerMinute = int("RATE_LIMIT_RUM").filter(_ >= 0).getOrElse(RateLimit.DefaultRumPerMinute),
           // STUI_URL・STUI_CLIENT_ID・STUI_CLIENT_SECRET（STUI_INTERNAL_URL はサーバーから呼ぶ URL）
           stui = (opt("STUI_URL"), opt("STUI_CLIENT_ID"), opt("STUI_CLIENT_SECRET")).mapN((u, id, sec) =>
-            LinkService("stui", u.stripSuffix("/"), id, sec, opt("STUI_INTERNAL_URL").map(_.stripSuffix("/")))
+            sbirds.links.LinkConfig(
+              "stui",
+              u.stripSuffix("/"),
+              opt("STUI_INTERNAL_URL").getOrElse(u).stripSuffix("/"),
+              id,
+              sec,
+              "read write"
+            )
           ),
           internalSecret = secret,
           grpcPort = int("GRPC_PORT").getOrElse(4317)
