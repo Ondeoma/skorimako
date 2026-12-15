@@ -159,6 +159,7 @@ object Main extends IOApp.Simple {
             UserEventRoutes.optional(oidc, idpEvents) <+>
             new AuthRoutes(oidc, users, sess, cfg.api).routes <+>
             new UserRoutes(users, sess).routes <+>
+            new AgentRoutes(xa, users, sess).routes <+>
             ingestRoutes.routes <+>
             new PromRoutes(ingest, engine, streams, sess, cfg.api).routes <+>
             new DataRoutes(streams, alerts, engine, ingester, transform, users, sess, cfg.api).routes <+>

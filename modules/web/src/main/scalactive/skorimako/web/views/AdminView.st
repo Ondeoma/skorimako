@@ -1,6 +1,7 @@
 <script lang="scala">
 import skorimako.web.*
 import skorimako.shared.*
+import skorimako.web.parts.*
 import io.circe.syntax.*
 
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
@@ -34,6 +35,7 @@ def pendingList(s: State) = s.pending.mapC(_.toList.sortBy(_._1))
     <h1>管理</h1>
     <nav class="tabs">
       <button :class='tab(s, "users")' @click='s.tab := "users"'>ユーザー</button>
+      <button :class='tab(s, "agents")' @click='s.tab := "agents"'>エージェント</button>
       <button :class='tab(s, "audit")' @click='s.tab := "audit"'>監査ログ</button>
       <button :class='tab(s, "ingest")' @click='s.tab := "ingest"'>取り込み</button>
     </nav>
@@ -53,6 +55,9 @@ def pendingList(s: State) = s.pending.mapC(_.toList.sortBy(_._1))
           </tbody>
         </table>
       </div>
+    </div>
+    <div v-if='isTab(s, "agents")'>
+      <AgentAccountsAdmin service="skorimako" reads="ログ・メトリクス・トレース・エラー・アラートの状態" note="閲覧できるグループを決めたストリームは見えません（専用アカウントはグループを持たないため）。監査ログでは、専用アカウントの操作の経路が agent-mcp・agent-api になります。" />
     </div>
     <div v-if='isTab(s, "audit")' class="table-wrap">
       <table class="list">

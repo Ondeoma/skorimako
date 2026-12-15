@@ -8,6 +8,7 @@ import doobie.implicits.*
 import doobie.postgres.implicits.*
 import doobie.postgres.circe.jsonb.implicits.*
 import io.circe.Json
+import sbirds.shared.AgentAccounts
 import skorimako.core.*
 import skorimako.shared.*
 
@@ -26,7 +27,11 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
    * ログイン時に作成・更新する。IdP（sruru）で止めた印は外す（ログインできた＝IdP が使ってよいと判断した）。
    * 管理者が手で付けた disabled は変えない。
    */
-  def upsert(sub: String, name: String, email: Option[String], avatar: Option[String]): IO[User] = tx(
+  def upsert(sub: String, name: String, email: Option[String], avatar: Option[String]): IO[User] =
+    if AgentAccounts.isAgent(sub) then IO.raiseError(new IllegalArgumentException("エージェント専用アカウントではログインできません"))
+    else upsertC(sub, name, email, avatar)
+
+  private def upsertC(sub: String, name: String, email: Option[String], avatar: Option[String]): IO[User] = tx(
     sql"""insert into app_user (id, sub, name, email, avatar_url, last_login_at) values (${UUID.randomUUID()}, $sub, $name, $email, $avatar, now())
           on conflict (sub) do update set name = excluded.name, email = excluded.email,
             avatar_url = excluded.avatar_url, last_login_at = now(), idp_revoked_at = null, idp_revoked_reason = null
@@ -62,9 +67,9 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
   def withGroups(userId: UUID): IO[Option[(User, List[Group])]] =
     tx(findC(userId).flatMap(_.filter(_.active).traverse(u => groupsOf(u.id).map(u -> _))))
 
-  /** 一覧（管理画面）。q で名前・メールを絞る。 */
+  /** 一覧（管理画面）。q で名前・メールを絞る。エージェント専用アカウントは「エージェント」のタブで扱うので出さない。 */
   def list(q: Option[String], limit: Int = 500): IO[List[UserDto]] = tx {
-    val where = q.map(_.trim).filter(_.nonEmpty).map(s =>
+    val where = fr"u.sub not like ${AgentAccounts.LikePattern}" :: q.map(_.trim).filter(_.nonEmpty).map(s =>
       fr"(u.name ilike ${"%" + s + "%"} or u.email ilike ${"%" + s + "%"})"
     ).toList
     (fr"""select u.id, u.name, u.email, u.avatar_url, u.is_admin, u.disabled, u.last_login_at,
@@ -80,7 +85,10 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
     if sets.isEmpty then findC(id).map(_.isDefined)
     else
       for {
-        n <- (fr"update app_user" ++ Sql.set(sets) ++ fr"where id = $id").update.run
+        // エージェント専用アカウントは管理者にも、ここからの変更の対象にもしない（「エージェント」のタブで扱う）
+        n <-
+        (fr"update app_user" ++ Sql.set(sets) ++
+          fr"where id = $id and sub not like ${AgentAccounts.LikePattern}").update.run
         _ <- if disabled.contains(true) then sql"delete from session where user_id = $id".update.run
         else 0.pure[ConnectionIO]
       } yield n > 0
@@ -102,7 +110,7 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
   def idpRestore(sub: String): IO[Option[UUID]] = tx(idp.restore(sub))
 
   /** IdP との照らし合わせに使う sub の一覧（止めた人も含める。開発用のログインの人は除く）。 */
-  def oidcSubs: IO[List[String]] = tx(idp.subs())
+  def oidcSubs: IO[List[String]] = tx(idp.subs(List(IdpRevokeSql.DevPrefix, AgentAccounts.Prefix)))
 
   def updateMe(id: UUID, name: Option[String], timezone: Option[String]): IO[Unit] = tx {
     val sets = List(

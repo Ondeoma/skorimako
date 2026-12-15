@@ -102,6 +102,8 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
         build = (m, u, b) => McpCaller.jsonRequest(m, u, b).withAttribute(SessionAuth.McpCall, ())
       )
     def canWrite(w: Who) = w.session.canWrite
+    // エージェント専用アカウント（キーはいつも参照のみ）には、変更するツールを一覧にも出さない
+    override def hidesDenied(w: Who) = w.session.isAgent
     def instructions(w: Who) =
       "skorimako（ログ・メトリクス・トレース・フロントエンドの観測データの基盤）を調べるツールです。" +
         "list_streams でデータの入れ物を、get_stream_schema で列を確かめ、search_logs・query_metrics・search_traces・get_trace で調べます。" +

@@ -4,6 +4,7 @@ import cats.effect.*
 import org.http4s.*
 import org.http4s.headers.Authorization
 import sbirds.auth.Crypto
+import sbirds.shared.AgentAccounts
 import sbirds.http.{SessionAuthBase, SessionCookie}
 import skorimako.auth.ApiKeys
 import skorimako.core.*
@@ -20,7 +21,9 @@ final class SessionAuth(users: UserStore, cfg: ApiConfig)
     ApiKeys.looksLike
   ) {
 
-  private def isAdmin(u: User, gs: List[Group]) = u.isAdmin || gs.exists(g => cfg.adminGroups.contains(g.name))
+  /** 管理者か（エージェント専用アカウントは、印やグループがあっても管理者にしない）. */
+  private def isAdmin(u: User, gs: List[Group]) =
+    !AgentAccounts.isAgent(u.sub) && (u.isAdmin || gs.exists(g => cfg.adminGroups.contains(g.name)))
 
   /** MCP 経由の印は、サーバーの中で付けた属性だけを信用する（外から付けられるヘッダーは見ない）. */
   protected def findKey(hash: Array[Byte], req: Request[IO], now: Instant): IO[Option[AuthSession]] =

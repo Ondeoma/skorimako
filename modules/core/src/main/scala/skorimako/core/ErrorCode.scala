@@ -35,6 +35,10 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case ApiKeyIngestOnlyByToken
     extends ErrorCode("SKORIMAKO-1208", 403, "API キーから作れるのは、取り込みだけのキーです（管理者の admin スコープが要る. ほかは画面から作る）")
   case ApiKeyStreamsInvalid extends ErrorCode("SKORIMAKO-1209", 400, "書けるストリームの指定が正しくありません")
+  case AgentNotFound extends ErrorCode("SKORIMAKO-1301", 404, "エージェント専用アカウントが見つかりません")
+  case AgentNameInvalid extends ErrorCode("SKORIMAKO-1302", 400, "エージェント専用アカウントの名前が正しくありません")
+  case AgentKeyNotFound extends ErrorCode("SKORIMAKO-1303", 404, "キーが見つかりません")
+  case AgentKeyForDisabled extends ErrorCode("SKORIMAKO-1304", 409, "止めているエージェント専用アカウントにはキーを発行できません")
   case IngestApiKeyRequired
     extends ErrorCode("SKORIMAKO-2001", 401, "APIキー（ingest スコープ）を Authorization: Bearer で送ってください")
   case IngestScopeRequired extends ErrorCode("SKORIMAKO-2002", 403, "このAPIキーでは取り込めません（ingest か write スコープが必要です）")

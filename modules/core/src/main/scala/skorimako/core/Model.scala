@@ -86,12 +86,16 @@ final case class AuthSession(user: User, groups: List[Group], isAdmin: Boolean, 
   /** システム管理の操作ができるか（APIキーは admin スコープが必要）。 */
   def canAdmin: Boolean = isAdmin && scopes.forall(_.contains(Scope.Admin))
 
+  /** 監査ログの経路. エージェント専用アカウントの APIキーは agent-mcp・agent-api（利用者の操作と見分ける）. */
   def viaString: String = via match {
     case AuthVia.Session => "web"
-    case AuthVia.ApiKey(_, _, true, _) => "mcp"
-    case _: AuthVia.ApiKey => "api"
+    case AuthVia.ApiKey(_, _, true, _) => sbirds.shared.AgentAccounts.via("mcp", user.sub)
+    case _: AuthVia.ApiKey => sbirds.shared.AgentAccounts.via("api", user.sub)
     case AuthVia.System(k) => k
   }
+
+  /** エージェント専用アカウント（skakapo などの AI エージェントが使う、ログインしないアカウント）か. */
+  def isAgent: Boolean = sbirds.shared.AgentAccounts.isAgent(user.sub)
 
   def isSession: Boolean = via == AuthVia.Session
 }
