@@ -4,14 +4,13 @@ import cats.effect.{IO, Ref}
 import doobie.implicits.*
 import doobie.postgres.implicits.*
 import io.circe.syntax.*
-import munit.CatsEffectSuite
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
 import org.http4s.dsl.io.*
 import org.http4s.implicits.*
 import sbirds.auth.Crypto
-import sbirds.db.{Database, DbConfig, JobLock}
+import sbirds.db.JobLock
 import skorimako.auth.SecretBox
 import skorimako.db.*
 import skorimako.engine.*
@@ -27,17 +26,9 @@ import scala.concurrent.duration.*
  * 通知先の秘密の値（受信 Webhook の URL・Webhook の署名の鍵・stui の連携のトークン）を DB に暗号化して持つ。
  * DB を使うテストは TEST_DATABASE_URL がなければ飛ばす（例: jdbc:postgresql://localhost:54383/skorimako_test）。
  */
-class DestinationSecretSpec extends CatsEffectSuite {
+class DestinationSecretSpec extends sbirds.testkit.DbSuite("skorimako") {
 
   override def munitIOTimeout: Duration = 2.minutes
-
-  private val db = sys.env.get("TEST_DATABASE_URL").map(url =>
-    DbConfig(
-      url,
-      sys.env.getOrElse("TEST_DATABASE_USER", "skorimako"),
-      sys.env.getOrElse("TEST_DATABASE_PASSWORD", "skorimako")
-    )
-  )
 
   private val appSecret = "destination-secret-spec-0123456789abcdef"
   private val box = SecretBox(appSecret)
@@ -72,8 +63,8 @@ class DestinationSecretSpec extends CatsEffectSuite {
 
   private def withEnv(name: String)(f: Env => IO[Unit]): Unit =
     test(name) {
-      assume(db.isDefined, "TEST_DATABASE_URL がない")
-      Database.migrate(db.get) *> Database.transactor(db.get, telemetry = false).use { xa =>
+      assume(dbCfg.isDefined, "TEST_DATABASE_URL がない")
+      IO(xaFixture()).flatMap { xa =>
         val dir = Files.createTempDirectory("skorimako-dest")
         val streams = new StreamStore(xa)
         val users = new UserStore(xa)

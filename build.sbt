@@ -25,7 +25,7 @@ val grpcV = "1.78.0"
 lazy val sbirdsLib = sys.env
   .get("SBIRDS_LIB")
   .map(p => file(p).getCanonicalFile.toURI)
-  .getOrElse(uri("https://github.com/Ondeoma/sbirds-lib.git#v0.5.30"))
+  .getOrElse(uri("https://github.com/Ondeoma/sbirds-lib.git#v0.5.31"))
 lazy val libSharedJVM = ProjectRef(sbirdsLib, "sharedJVM")
 lazy val libSharedJS = ProjectRef(sbirdsLib, "sharedJS")
 lazy val libObserve = ProjectRef(sbirdsLib, "observe")
@@ -40,6 +40,7 @@ lazy val libDb = ProjectRef(sbirdsLib, "db")
 lazy val libNet = ProjectRef(sbirdsLib, "net")
 lazy val libOauth = ProjectRef(sbirdsLib, "oauth")
 lazy val libDevidp = ProjectRef(sbirdsLib, "devidp")
+lazy val libTestkit = ProjectRef(sbirdsLib, "testkit")
 
 lazy val commonTest = Seq(
   libraryDependencies ++= Seq(
@@ -119,7 +120,7 @@ lazy val storage = (project in file("modules/storage"))
 
 // 観測データの処理: OTLP の解釈、取り込みのバッファと WAL、Parquet の書き出し、DuckDB による検索、圧縮・保持期間
 lazy val engine = (project in file("modules/engine"))
-  .dependsOn(core, db, storage)
+  .dependsOn(core, db, storage, libTestkit % Test)
   .settings(commonTest)
   .settings(
     libraryDependencies ++= Seq(
@@ -150,7 +151,8 @@ lazy val api = (project in file("modules/api"))
     libNet,
     libOauth,
     // テスト用の偽の IdP（FakeIdp）
-    libDevidp % Test
+    libDevidp % Test,
+    libTestkit % Test // DB を使うテストの土台（DbSuite）
   )
   .settings(commonTest)
   .settings(

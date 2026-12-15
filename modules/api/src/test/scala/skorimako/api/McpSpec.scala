@@ -4,14 +4,12 @@ import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
-import munit.CatsEffectSuite
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.dsl.io.*
 import org.http4s.headers.Authorization
 import org.http4s.implicits.*
 import sbirds.auth.Crypto
-import sbirds.db.{Database, DbConfig}
 import skorimako.auth.ApiKeys
 import skorimako.core.*
 import skorimako.db.*
@@ -19,15 +17,7 @@ import skorimako.db.*
 import java.util.UUID
 
 /** MCP の上限・内部呼び出しの印・エラーの文言。TEST_DATABASE_URL がなければ飛ばす。 */
-class McpSpec extends CatsEffectSuite {
-
-  private val db = sys.env.get("TEST_DATABASE_URL").map(url =>
-    DbConfig(
-      url,
-      sys.env.getOrElse("TEST_DATABASE_USER", "skorimako"),
-      sys.env.getOrElse("TEST_DATABASE_PASSWORD", "skorimako")
-    )
-  )
+class McpSpec extends sbirds.testkit.DbSuite("skorimako") {
 
   private def call(id: Int, path: String): Json = Json.obj(
     "jsonrpc" -> "2.0".asJson,
@@ -43,8 +33,8 @@ class McpSpec extends CatsEffectSuite {
     j.hcursor.downField("result").downField("content").downArray.get[String]("text").getOrElse(j.noSpaces)
 
   test("バッチの tools/call は 10 件まで。内部呼び出しの印は属性だけを信用し、例外の文言は返さない") {
-    assume(db.isDefined, "TEST_DATABASE_URL がない")
-    Database.migrate(db.get) *> Database.transactor(db.get, telemetry = false).use { xa =>
+    assume(dbCfg.isDefined, "TEST_DATABASE_URL がない")
+    IO(xaFixture()).flatMap { xa =>
       val users = new UserStore(xa)
       val sessions = new SessionAuth(users, ApiConfig(Set.empty, cookieSecure = false, "http://localhost"))
       // REST API の代わり: 認証の経路（api・mcp）を返すものと、例外で終わるもの

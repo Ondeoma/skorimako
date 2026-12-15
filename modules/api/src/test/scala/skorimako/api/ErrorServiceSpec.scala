@@ -3,11 +3,9 @@ package skorimako.api
 import cats.effect.IO
 import doobie.implicits.*
 import doobie.postgres.implicits.*
-import munit.CatsEffectSuite
 import org.http4s.*
 import org.http4s.client.Client
 import org.http4s.dsl.io.*
-import sbirds.db.{Database, DbConfig}
 import skorimako.auth.SecretBox
 import skorimako.core.*
 import skorimako.db.*
@@ -22,17 +20,9 @@ import scala.concurrent.duration.*
  * エラーの集約: 待ち行列から DB へ（足し合わせ・再発・通知の間隔・トレースとログの重なり）と、エラーコードの定義へのリンク。
  * DB を使うテストは TEST_DATABASE_URL がなければ飛ばす。
  */
-class ErrorServiceSpec extends CatsEffectSuite {
+class ErrorServiceSpec extends sbirds.testkit.DbSuite("skorimako") {
 
   override def munitIOTimeout: Duration = 2.minutes
-
-  private val db = sys.env.get("TEST_DATABASE_URL").map(url =>
-    DbConfig(
-      url,
-      sys.env.getOrElse("TEST_DATABASE_USER", "skorimako"),
-      sys.env.getOrElse("TEST_DATABASE_PASSWORD", "skorimako")
-    )
-  )
 
   private val nowUs = System.currentTimeMillis() * 1000
 
@@ -67,8 +57,8 @@ class ErrorServiceSpec extends CatsEffectSuite {
   private val noHttp: Client[IO] = Client.fromHttpApp(HttpApp[IO](_ => Ok()))
 
   test("待ち行列から種類ごとに足し合わせ、再発を判定し、通知は間隔をあける") {
-    assume(db.isDefined, "TEST_DATABASE_URL がない")
-    Database.migrate(db.get) *> Database.transactor(db.get, telemetry = false).use { xa =>
+    assume(dbCfg.isDefined, "TEST_DATABASE_URL がない")
+    IO(xaFixture()).flatMap { xa =>
       val store = new ErrorStore(xa)
       val alerts = new AlertStore(xa)
       val users = new UserStore(xa)

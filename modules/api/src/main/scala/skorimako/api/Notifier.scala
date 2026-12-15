@@ -73,10 +73,9 @@ final class Notifier(http: Client[IO],
   def payload(kind: String, n: Notice): Json = kind match {
     case DestinationKind.Webhook => n.webhook
     case DestinationKind.Slack =>
-      Json.obj(
-        "username" -> Json.fromString("skorimako"),
-        "text" ->
-          Json.fromString(s"${n.icon} *[${n.label}] ${n.name}*\n${n.detail}\n${n.where}  <${n.url}|${n.linkLabel}>")
+      sbirds.links.ChatPayloads.slack(
+        s"${n.icon} *[${n.label}] ${n.name}*\n${n.detail}\n${n.where}  ${sbirds.links.ChatPayloads.slackLink(n.url, n.linkLabel)}",
+        Some("skorimako")
       )
     case _ =>
       sbirds.links.StuiClient.hookBody(

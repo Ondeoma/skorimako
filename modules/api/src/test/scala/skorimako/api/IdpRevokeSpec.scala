@@ -4,7 +4,6 @@ import cats.effect.IO
 import doobie.implicits.*
 import doobie.postgres.implicits.*
 import io.circe.Json
-import munit.CatsEffectSuite
 import org.http4s.*
 import org.http4s.client.Client
 import org.http4s.dsl.io.*
@@ -12,7 +11,6 @@ import org.http4s.implicits.*
 import sbirds.auth.Crypto
 import sbirds.devidp.FakeIdp
 import sbirds.http.UserEventRoutes
-import sbirds.db.{Database, DbConfig}
 import sbirds.db.OutboxResult
 import skorimako.auth.{ApiKeys, SecretBox}
 import skorimako.db.UserStore
@@ -25,17 +23,9 @@ import scala.concurrent.duration.*
  * IdP（sruru）で使えなくなった利用者を止める・戻す。DB を使うテストは TEST_DATABASE_URL がなければ飛ばす
  * （例: jdbc:postgresql://localhost:54383/skorimako_test）。
  */
-class IdpRevokeSpec extends CatsEffectSuite {
+class IdpRevokeSpec extends sbirds.testkit.DbSuite("skorimako") {
 
   override def munitIOTimeout: Duration = 2.minutes
-
-  private val db = sys.env.get("TEST_DATABASE_URL").map(url =>
-    DbConfig(
-      url,
-      sys.env.getOrElse("TEST_DATABASE_USER", "skorimako"),
-      sys.env.getOrElse("TEST_DATABASE_PASSWORD", "skorimako")
-    )
-  )
 
   private val cfg = ApiConfig(Set.empty, cookieSecure = false, "http://localhost")
 
@@ -47,8 +37,8 @@ class IdpRevokeSpec extends CatsEffectSuite {
 
   private def withEnv(name: String)(f: Env => IO[Unit]): Unit =
     test(name) {
-      assume(db.isDefined, "TEST_DATABASE_URL がない")
-      Database.migrate(db.get) *> Database.transactor(db.get, telemetry = false).use { xa =>
+      assume(dbCfg.isDefined, "TEST_DATABASE_URL がない")
+      IO(xaFixture()).flatMap { xa =>
         val users = new UserStore(xa)
         f(Env(
           xa,
@@ -208,8 +198,8 @@ class IdpRevokeSpec extends CatsEffectSuite {
   }
 
   test("/auth/user-events: 確かめた知らせで、止める・戻すが呼ばれる") {
-    assume(db.isDefined, "TEST_DATABASE_URL がない")
-    Database.migrate(db.get) *> Database.transactor(db.get, telemetry = false).use { xa =>
+    assume(dbCfg.isDefined, "TEST_DATABASE_URL がない")
+    IO(xaFixture()).flatMap { xa =>
       val users = new UserStore(xa)
       val h = new IdpUserEvents(users)
       val sub = newSub

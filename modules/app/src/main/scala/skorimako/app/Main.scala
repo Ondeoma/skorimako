@@ -7,6 +7,7 @@ import com.comcast.ip4s.*
 import org.http4s.*
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
+import sbirds.http.ServerTls.buildWithTls
 import skorimako.api.*
 import sbirds.auth.{OidcClient, OidcConfig}
 import skorimako.auth.SecretBox
@@ -180,7 +181,8 @@ object Main extends IOApp.Simple {
             Guards(RateLimit(all, cfg.api.rateLimit, rumPerMinute = cfg.api.rumPerMinute), cfg.api).orNotFound,
             ErrorCode.Unexpected
           ))
-          .build
+          // HTTP_TLS_CERT_FILE・HTTP_TLS_KEY_FILE があれば TLS で待ち受ける（sbirds-lib の ServerTls. 無ければ build と同じ）
+          .buildWithTls
         _ <- Resource.eval(sbirds.observe.Log.println(s"[skorimako] listening on :${cfg.port} (${cfg.api.publicUrl})"))
       } yield ()).useForever
     } yield ()

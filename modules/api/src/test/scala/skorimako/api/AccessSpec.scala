@@ -2,8 +2,6 @@ package skorimako.api
 
 import cats.effect.IO
 import cats.syntax.all.*
-import munit.CatsEffectSuite
-import sbirds.db.{Database, DbConfig}
 import skorimako.core.*
 import skorimako.db.*
 import skorimako.engine.*
@@ -19,17 +17,9 @@ import scala.concurrent.duration.*
  * ストリームの閲覧権限と検索の上限。DB を使うテストは TEST_DATABASE_URL がなければ飛ばす
  * （例: jdbc:postgresql://localhost:54383/skorimako_test）。
  */
-class AccessSpec extends CatsEffectSuite {
+class AccessSpec extends sbirds.testkit.DbSuite("skorimako") {
 
   override def munitIOTimeout: Duration = 2.minutes
-
-  private val db = sys.env.get("TEST_DATABASE_URL").map(url =>
-    DbConfig(
-      url,
-      sys.env.getOrElse("TEST_DATABASE_USER", "skorimako"),
-      sys.env.getOrElse("TEST_DATABASE_PASSWORD", "skorimako")
-    )
-  )
 
   private final case class Env(streams: StreamStore,
                                alerts: AlertStore,
@@ -52,8 +42,8 @@ class AccessSpec extends CatsEffectSuite {
 
   private def withEnv(name: String, perUser: Int = 2)(f: Env => IO[Unit]): Unit =
     test(name) {
-      assume(db.isDefined, "TEST_DATABASE_URL がない")
-      Database.migrate(db.get) *> Database.transactor(db.get, telemetry = false).use { xa =>
+      assume(dbCfg.isDefined, "TEST_DATABASE_URL がない")
+      IO(xaFixture()).flatMap { xa =>
         val dir = Files.createTempDirectory("skorimako-access")
         val duck = DuckConfig("256MB", 2, dir.resolve("tmp"))
         val streams = new StreamStore(xa)

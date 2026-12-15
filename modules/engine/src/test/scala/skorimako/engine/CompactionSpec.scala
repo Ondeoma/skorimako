@@ -1,15 +1,13 @@
 package skorimako.engine
 
 import cats.effect.IO
-import cats.effect.unsafe.implicits.global
 import cats.syntax.all.*
-import sbirds.db.{Database, DbConfig}
 import skorimako.db.*
 
 import java.util.UUID
 
 /** 圧縮の束の選び方。DB を使うテストは TEST_DATABASE_URL がなければ飛ばす（例: jdbc:postgresql://localhost:54383/skorimako_test）。 */
-class CompactionSpec extends munit.FunSuite {
+class CompactionSpec extends sbirds.testkit.DbSuite("skorimako") {
 
   private val Hour = Compaction.HourMicros
 
@@ -27,20 +25,12 @@ class CompactionSpec extends munit.FunSuite {
     assertEquals(Compaction.groups(files, maxBytes = 250, maxFiles = 10).map(_.size), List(2, 2))
   }
 
-  private val db = sys.env.get("TEST_DATABASE_URL").map(url =>
-    DbConfig(
-      url,
-      sys.env.getOrElse("TEST_DATABASE_USER", "skorimako"),
-      sys.env.getOrElse("TEST_DATABASE_PASSWORD", "skorimako")
-    )
-  )
-
   test("候補の選び方: 終わった時間はすべて・続いている時間はレベル 0 がたまったときだけ・後ろのストリームも選ばれる") {
-    assume(db.isDefined, "TEST_DATABASE_URL がない")
+    assume(dbCfg.isDefined, "TEST_DATABASE_URL がない")
     val now = 1000L * Hour + Hour / 2 // 1000 時の途中
     val closed = 990L * Hour
     val open = 1000L * Hour
-    (Database.migrate(db.get) *> Database.transactor(db.get, telemetry = false).use { xa =>
+    (IO(xaFixture()).flatMap { xa =>
       val store = new StreamStore(xa)
       def add(st: StreamRow, minTs: Long, level: Int = 0) =
         store.addFile(NewFile(st.id, s"t/${UUID.randomUUID()}", minTs, minTs + 1, 1, 100, level, "n", Map.empty), Nil)
@@ -65,6 +55,6 @@ class CompactionSpec extends munit.FunSuite {
         _ = assertEquals(one.size, 1)
         _ <- ss.traverse_(s => store.delete(s.id))
       } yield ()
-    }).unsafeRunSync()
+    })
   }
 }
