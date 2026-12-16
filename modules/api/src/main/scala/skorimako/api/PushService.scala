@@ -6,7 +6,7 @@ import io.circe.Json
 import org.http4s.*
 import org.http4s.client.Client
 import org.typelevel.ci.CIString
-import sbirds.push.{PushMessage, PushStore, Subscription, VapidKeys, WebPush}
+import sbirds.push.{PushMessage, PushOpen, PushStore, Subscription, VapidKeys, WebPush}
 
 import java.util.UUID
 import scala.concurrent.duration.*
@@ -26,18 +26,22 @@ final class PushService(store: PushStore,
   def publicKey: String = keys.publicKey
 
   def send(userId: UUID, m: PushMessage): IO[Unit] =
-    store.forUser(userId).flatMap(_.traverse_(s => deliver(s, m))).handleErrorWith(e =>
-      sbirds.observe.Log.warn(s"push failed: $e")
-    )
+    (store.forUser(userId), openMode(userId)).flatMapN((subs, open) => subs.traverse_(s => deliver(s, m, open)))
+      .handleErrorWith(e => sbirds.observe.Log.warn(s"push failed: $e"))
 
-  private def deliver(s: Subscription, m: PushMessage): IO[Unit] =
+  /** 通知をクリックしたときの開き方（個人設定. 読めなければ既定の新しいタブ）. */
+  private def openMode(userId: UUID): IO[String] =
+    store.openMode(userId).map(_.filter(PushOpen.all).getOrElse(PushOpen.Default)).handleError(_ => PushOpen.Default)
+
+  private def deliver(s: Subscription, m: PushMessage, open: String): IO[Unit] =
     if !WebPush.allowedEndpoint(s.endpoint) then store.remove(s.endpoint)
     else {
       val payload = Json.obj(
         "title" -> Json.fromString(m.title.take(200)),
         "body" -> Json.fromString(m.body.take(1000)),
         "url" -> Json.fromString(m.url),
-        "tag" -> m.tag.fold(Json.Null)(Json.fromString)
+        "tag" -> m.tag.fold(Json.Null)(Json.fromString),
+        "open" -> Json.fromString(open)
       ).noSpaces
       for {
         now <- IO.realTime.map(_.toSeconds)
@@ -65,7 +69,8 @@ final class PushService(store: PushStore,
 object PushService {
 
   def create(store: PushStore, http: Client[IO], publicUrl: String, sent: String => IO[Unit]): IO[PushService] =
-    store.vapidKeys.map { k =>
+    // 開き方の個人設定の表（push_pref）は lib が作る（/api/push/prefs が使う）
+    (store.ensurePrefs *> store.vapidKeys).map { k =>
       val subject = sys.env.get("VAPID_SUBJECT").map(_.trim).filter(s =>
         s.startsWith("mailto:") || s.startsWith("https://")
       ).getOrElse(publicUrl)
