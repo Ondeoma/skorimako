@@ -88,7 +88,9 @@ object Main extends IOApp.Simple {
           cfg.nodeId,
           cfg.dataDir.resolve("tmp")
         )
-        sess = new SessionAuth(users, cfg.api)
+        // MCP の OAuth（sruru が resource を指定されて出した JWT）. リソースの URL は sruru のアプリの「MCP のリソースの URL」と同じ値
+        mcpResource = cfg.api.publicUrl.stripSuffix("/") + "/mcp"
+        sess = new SessionAuth(users, cfg.api, oidc.map(new sbirds.auth.McpAccessTokens(_, mcpResource)))
         idpEvents = new IdpUserEvents(users)
         stuiCli = new StuiLink(
           cfg.api.stui,
@@ -171,7 +173,10 @@ object Main extends IOApp.Simple {
             new LinkRoutes(streams, alertSvc.access, apps, acl, sess, cfg.api).routes <+>
             new PushRoutes(pushStore, push.publicKey, sess).routes <+>
             peers.routes
-        app = rest <+> new McpRoutes(rest, sess, cfg.api.publicUrl).routes
+        mcpOAuth = cfg.oidc.map(o =>
+          sbirds.mcp.McpServer.OAuthResource(mcpResource, o.issuer, List("skorimako:read", "skorimako:write"))
+        )
+        app = rest <+> new McpRoutes(rest, sess, cfg.api.publicUrl, mcpOAuth).routes
         all = cfg.staticDir.fold(app)(d => app <+> spa(d, sess.appNames))
         _ <- EmberServerBuilder.default[IO]
           .withHost(cfg.bindHost)
