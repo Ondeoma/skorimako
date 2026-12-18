@@ -70,7 +70,10 @@ def sideClass = Store.sideOpen.mapC(o => if (o) "side open" else "side")
 <template>
   <div class="shell">
     <aside v-if="loggedIn" :class="sideClass">
-      <RouterLink to="/" class="brand"><img :src='AppNames.logo("/logo.svg").v' alt="" height="28" class="brand-logo"><span>{{ AppNames.self }}</span></RouterLink>
+      <div class="brand-row">
+        <RouterLink to="/" class="brand"><img :src='AppNames.logo("/logo.svg").v' alt="" height="28" class="brand-logo"><span>{{ AppNames.self }}</span></RouterLink>
+        <AppSwitcher :left="true" />
+      </div>
       <nav class="scroll">
         <RouterLink v-for="n in nav" :to="n._1" class="item" active-class="active"><span class="ic">{{ n._2 }}</span><span class="name">{{ n._3 }}</span></RouterLink>
       </nav>
@@ -120,4 +123,5 @@ def sideClass = Store.sideOpen.mapC(o => if (o) "side open" else "side")
   .side.open { transform: none; box-shadow: var(--shadow); }
   .side-bg { display: block; position: fixed; inset: 0; background: rgba(0, 0, 0, .45); z-index: 250; }
 }
+.brand-row { display: flex; align-items: center; justify-content: space-between; gap: .3rem; }
 </style>
