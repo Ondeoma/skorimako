@@ -6,7 +6,7 @@ import io.circe.syntax.*
 
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 
-// 管理（システム管理者）: ユーザー・監査ログ・取り込みの状況（このノード）
+// 管理（システム管理者）: ユーザー・ストリームの閲覧・監査ログ・取り込みの状況（このノード）
 case class State(tab: RV[String] = RV("users"), users: RV[List[UserDto]] = RV(Nil), q: RV[String] = RV(""),
                  audit: RV[List[AuditDto]] = RV(Nil), pending: RV[Map[String, Long]] = RV(Map.empty), nodes: RV[List[io.circe.Json]] = RV(Nil))
 
@@ -35,6 +35,7 @@ def pendingList(s: State) = s.pending.mapC(_.toList.sortBy(_._1))
     <h1>管理</h1>
     <nav class="tabs">
       <button :class='tab(s, "users")' @click='s.tab := "users"'>ユーザー</button>
+      <button :class='tab(s, "streams")' @click='s.tab := "streams"'>ストリーム</button>
       <button :class='tab(s, "agents")' @click='s.tab := "agents"'>エージェント</button>
       <button :class='tab(s, "audit")' @click='s.tab := "audit"'>監査ログ</button>
       <button :class='tab(s, "ingest")' @click='s.tab := "ingest"'>取り込み</button>
@@ -56,6 +57,7 @@ def pendingList(s: State) = s.pending.mapC(_.toList.sortBy(_._1))
         </table>
       </div>
     </div>
+    <AdminStreams v-if='isTab(s, "streams")' />
     <div v-if='isTab(s, "agents")'>
       <AgentAccountsAdmin service="skorimako" reads="ログ・メトリクス・トレース・エラー・アラートの状態" note="閲覧できるグループを決めたストリームは見えません（専用アカウントはグループを持たないため）。監査ログでは、専用アカウントの操作の経路が agent-mcp・agent-api になります。" />
     </div>

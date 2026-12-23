@@ -54,7 +54,11 @@ def isKind(s: State, k: String) = s.kind.mapC(_ == k)
 def save(s: State, props: Props): Unit =
   Toasts.report(Api.patchUnit(s"/api/streams/${props.streamType}/${Api.enc(props.name)}",
     UpdateStreamReq(s.retention.v.toIntOption, Some(s.description.v), Some(s.groups.v.split(",").toList.map(_.trim).filter(_.nonEmpty)),
-      Some(s.maxRows.v.trim.toIntOption.getOrElse(0))).asJson)) { _ => Toasts.show("保存しました"); load(s, props) }
+      Some(s.maxRows.v.trim.toIntOption.getOrElse(0))).asJson)) { _ =>
+    Toasts.show("保存しました")
+    // 自分を閲覧できるグループの外にしたときは、もう見られない
+    Api.stream(props.streamType, props.name).onComplete(r => if (r.isFailure) Store.go("/streams") else load(s, props))
+  }
 
 def remove(props: Props): Unit =
   Dialog.prompt(s"ストリーム ${props.name} とすべてのデータを削除します。元に戻せません。\n確認のため名前を入力してください。", "", "完全に削除する") { n =>
@@ -92,7 +96,7 @@ def st(s: State) = s.d.mapC(_.map(_.stream).toList)
       <h2>設定</h2>
       <label class="field"><span>保持期間（日。0 で既定）</span><input type="number" min="0" v-model="s.retention"></label>
       <label class="field"><span>説明</span><input type="text" v-model="s.description"></label>
-      <label class="field"><span>閲覧できるグループ（IdP のグループ。カンマ区切り。空ならログインした全員。管理者はいつでも見られる）</span>
+      <label class="field"><span>閲覧できるグループ（IdP のグループ。カンマ区切り。空ならログインした全員。自分が入っていないと、管理の画面でしか変えられなくなる）</span>
         <input type="text" v-model="s.groups" placeholder="sre, security"></label>
       <label class="field"><span>取り込みの上限（1分あたりの行。ノードごと。空か 0 で上限なし。超えると 429 で断る）</span>
         <input type="number" min="0" v-model="s.maxRows"></label>

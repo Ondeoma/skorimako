@@ -6,7 +6,7 @@ import skorimako.db.StreamStore
 import scala.concurrent.duration.*
 
 /**
- * 検索する人。admin はシステム管理者（すべてのストリームを見られる）、groups は IdP のグループ。
+ * 検索する人。admin はすべてのストリームを扱える（サーバーの中の処理と、システム管理者の取り込みだけ. システム管理者の検索は false）、groups は IdP のグループ。
  * key は利用者ごとの検索の同時実行の上限の単位（ユーザーの ID）。None はサーバーの中の処理（上限の対象外）。
  */
 final case class Viewer(admin: Boolean, groups: Set[String], key: Option[String] = None)
@@ -18,7 +18,7 @@ object Viewer {
 }
 
 /**
- * ストリームの閲覧権限。ストリームに閲覧できるグループ（allowed_groups）が決めてあれば、その所属者と管理者だけが見られる。
+ * ストリームの閲覧権限。ストリームに閲覧できるグループ（allowed_groups）が決めてあれば、その所属者だけが見られる。
  * 決めていなければログインした全員。一覧は30秒ごと（と変更のとき）に読み直す。
  */
 final class Acl private (store: StreamStore, cache: Ref[IO, (Long, Map[(String, String), Set[String]])]) {
@@ -37,7 +37,7 @@ final class Acl private (store: StreamStore, cache: Ref[IO, (Long, Map[(String, 
       }
     }
 
-  /** その人が見られるか（制限がなければ全員、あればそのグループの人と管理者）。 */
+  /** その人が見られるか（制限がなければ全員、あればそのグループの人）。 */
   private def allowed(t: Table, v: Viewer, key: (String, String)): Boolean =
     v.admin || t.get(key).forall(_.exists(v.groups.contains))
 

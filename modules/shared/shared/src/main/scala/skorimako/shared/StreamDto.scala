@@ -25,6 +25,15 @@ final case class StreamDto(id: UUID,
                            allowedGroups: List[String],
                            maxRowsPerMinute: Option[Int]) derives Encoder.AsObject, Decoder
 
+/** 管理画面のストリーム（見られないものも. visible: 自分も通常の画面で見られるか）. */
+final case class AdminStreamDto(id: UUID,
+                                name: String,
+                                streamType: String,
+                                docCount: Long,
+                                storedBytes: Long,
+                                allowedGroups: List[String],
+                                visible: Boolean) derives Encoder.AsObject, Decoder
+
 final case class FieldDto(name: String, fieldType: String) derives Encoder.AsObject, Decoder
 
 final case class StreamDetailDto(stream: StreamDto, fields: List[FieldDto]) derives Encoder.AsObject, Decoder

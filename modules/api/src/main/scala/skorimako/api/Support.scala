@@ -36,9 +36,15 @@ val OAuthClient = sbirds.oauth.OAuthClient
 
 extension (s: AuthSession) {
 
-  /** 検索の権限（管理者・グループ）と、検索の同時実行の上限の単位（ユーザーごと）。 */
+  /**
+   * 検索の権限（グループ）と、検索の同時実行の上限の単位（ユーザーごと）。システム管理者も、閲覧できるグループに入っていなければ見られない
+   * （管理画面で、名前と閲覧できるグループだけを扱える）。
+   */
   def viewer: skorimako.engine.Viewer =
-    skorimako.engine.Viewer(s.isAdmin, s.groups.map(_.name).toSet, Some(s.user.id.toString))
+    skorimako.engine.Viewer(admin = false, s.groups.map(_.name).toSet, Some(s.user.id.toString))
+
+  /** 取り込みの権限。書くだけで中身は見えないので、システム管理者のキーは、閲覧を制限したストリームにも書ける。 */
+  def ingestViewer: skorimako.engine.Viewer = viewer.copy(admin = s.isAdmin)
 }
 
 /** 処理の結果（失敗は AppError. sbirds.http.Res）. */

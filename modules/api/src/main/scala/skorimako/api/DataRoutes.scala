@@ -35,6 +35,9 @@ final class DataRoutes(streams: StreamStore,
     case req @ GET -> Root / "api" / "streams" / TypeVar(t) / name => getStream(req, t, name)
     case req @ PATCH -> Root / "api" / "streams" / TypeVar(t) / name => patchStream(req, t, name)
     case req @ DELETE -> Root / "api" / "streams" / TypeVar(t) / name => deleteStream(req, t, name)
+    case req @ GET -> Root / "api" / "admin" / "streams" => getAdminStreams(req)
+    case req @ PATCH -> Root / "api" / "admin" / "streams" / TypeVar(t) / name => patchAdminStream(req, t, name)
+    case req @ DELETE -> Root / "api" / "admin" / "streams" / TypeVar(t) / name => deleteAdminStream(req, t, name)
     case req @ GET -> Root / "api" / "ingest" / "pending" => getIngestPending(req)
     case req @ GET -> Root / "api" / "nodes" => getNodes(req)
     case req @ GET -> Root / "api" / "ingest" / "rules" => getIngestRules(req)
@@ -129,35 +132,64 @@ final class DataRoutes(streams: StreamStore,
     )
 
   private def patchStream(req: Request[IO], t: String, name: String): IO[Response[IO]] =
-    admin(req)(s =>
-      body[UpdateStreamReq](req) { r =>
-        if r.retentionDays.exists(d => d < 0 || d > 3650) then
-          err(ErrorCode.RetentionDaysInvalid)
-        else if r.maxRowsPerMinute.exists(_ < 0) then err(ErrorCode.IngestLimitInvalid)
-        else
-          withStream(s, t, name)(st =>
-            streams.update(
-              st.id,
-              r.retentionDays.map(d => Option.when(d > 0)(d)),
-              r.description,
-              r.allowedGroups.map(_.map(_.trim).filter(_.nonEmpty).distinct),
-              r.maxRowsPerMinute.map(m => Option.when(m > 0)(m))
-            ) *>
-              acl.invalidate *> transform.reload *>
-              audit(users, s, "stream.update", Some(s"$t/$name"), r.asJson) *> NoContent()
-          )
-      }
-    )
+    admin(req)(s => withStream(s, t, name)(updateStream(req, s, _)))
+
+  private def updateStream(req: Request[IO], s: AuthSession, st: StreamRow): IO[Response[IO]] =
+    body[UpdateStreamReq](req) { r =>
+      if r.retentionDays.exists(d => d < 0 || d > 3650) then err(ErrorCode.RetentionDaysInvalid)
+      else if r.maxRowsPerMinute.exists(_ < 0) then err(ErrorCode.IngestLimitInvalid)
+      else
+        streams.update(
+          st.id,
+          r.retentionDays.map(d => Option.when(d > 0)(d)),
+          r.description,
+          r.allowedGroups.map(_.map(_.trim).filter(_.nonEmpty).distinct),
+          r.maxRowsPerMinute.map(m => Option.when(m > 0)(m))
+        ) *>
+          acl.invalidate *> transform.reload *>
+          audit(users, s, "stream.update", Some(s"${st.streamType}/${st.name}"), r.asJson) *> NoContent()
+    }
 
   private def deleteStream(req: Request[IO], t: String, name: String): IO[Response[IO]] =
+    admin(req)(s => withStream(s, t, name)(removeStream(s, _)))
+
+  private def removeStream(s: AuthSession, st: StreamRow): IO[Response[IO]] =
+    // S3 のファイルは片付け（purgeLoop）が消す（失敗しても消し直す。検索からはすぐに見えなくなる）
+    streams.delete(st.id).flatMap { n =>
+      audit(users, s, "stream.delete", Some(s"${st.streamType}/${st.name}"), Json.obj("files" -> n.asJson)) *>
+        NoContent()
+    }
+
+  // ---------------------------------------------------------------- 管理画面（見られないストリームも. 列・データは返さない）
+
+  private def getAdminStreams(req: Request[IO]): IO[Response[IO]] =
     admin(req)(s =>
-      withStream(s, t, name)(st =>
-        // S3 のファイルは片付け（purgeLoop）が消す（失敗しても消し直す。検索からはすぐに見えなくなる）
-        streams.delete(st.id).flatMap { n =>
-          audit(users, s, "stream.delete", Some(s"$t/$name"), Json.obj("files" -> n.asJson)) *> NoContent()
-        }
-      )
+      for {
+        all <- streams.list(None, param(req, "q"), cfg.retentionDays)
+        hidden <- acl.hidden(s.viewer).map(_.toSet)
+        r <- Ok(all.map(x =>
+          AdminStreamDto(
+            x.id,
+            x.name,
+            x.streamType,
+            x.docCount,
+            x.storedBytes,
+            x.allowedGroups,
+            !hidden((x.streamType, x.name))
+          )
+        ))
+      } yield r
     )
+
+  private def patchAdminStream(req: Request[IO], t: String, name: String): IO[Response[IO]] =
+    withAnyStream(req, t, name)(updateStream(req, _, _))
+
+  private def deleteAdminStream(req: Request[IO], t: String, name: String): IO[Response[IO]] =
+    withAnyStream(req, t, name)(removeStream)
+
+  private def withAnyStream(req: Request[IO], t: String, name: String)(
+    f: (AuthSession, StreamRow) => IO[Response[IO]]): IO[Response[IO]] =
+    admin(req)(s => streams.find(t, name).flatMap(_.fold(err(ErrorCode.StreamNotFound))(f(s, _))))
 
   private def getIngestPending(req: Request[IO]): IO[Response[IO]] =
     admin(req)(_ => ingester.pending.flatMap(Ok(_)))

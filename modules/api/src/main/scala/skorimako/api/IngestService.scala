@@ -33,7 +33,7 @@ final class IngestService(ingester: Ingester,
       case Some(name) =>
         IO.pure(Left(AppError(ErrorCode.IngestStreamOutOfKeyScope, Some(s"ストリーム $name はこのキーの範囲の外です"))))
       case None =>
-        acl.firstHidden(s.viewer, streamType, batch.rows.keys).flatMap {
+        acl.firstHidden(s.ingestViewer, streamType, batch.rows.keys).flatMap {
           case Some(name) =>
             IO.pure(Left(AppError(ErrorCode.IngestStreamForbidden, Some(s"ストリーム $name には書き込めません"))))
           case None => ingest(streamType, batch)

@@ -55,7 +55,7 @@ final class AlertAccess(store: AlertStore, engine: QueryEngine) {
   def rule(viewer: Viewer, id: UUID): IO[Option[RuleRow]] =
     store.rule(id).flatMap(_.filterA(visibleRule(viewer, _)))
 
-  /** 見られるルールの ID（None はすべて: 管理者）。 */
+  /** 見られるルールの ID（None はすべて: サーバーの中の処理）。 */
   def visibleIds(viewer: Viewer): IO[Option[Set[UUID]]] =
     if viewer.admin then IO.pure(None) else store.rules.flatMap(filter(viewer, _)).map(rs => Some(rs.map(_.id).toSet))
 

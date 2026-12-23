@@ -98,6 +98,9 @@ object ApiCatalog {
     Endpoint("POST", "/api/rum/apps", "アプリを作る（管理者） {name, origins, stream?}"),
     Endpoint("GET", "/api/admin/users", "ユーザーの一覧（管理者）"),
     Endpoint("PATCH", "/api/admin/users/{userId}", "ユーザーを変える（管理者） {isAdmin?, disabled?}"),
+    Endpoint("GET", "/api/admin/streams?q=", "すべてのストリーム（管理者。見られないものも。名前・行数・閲覧できるグループだけ）"),
+    Endpoint("PATCH", "/api/admin/streams/{streamType}/{name}", "閲覧できるグループなどを変える（管理者） {allowedGroups?}"),
+    Endpoint("DELETE", "/api/admin/streams/{streamType}/{name}", "ストリームを削除（管理者）"),
     Endpoint("GET", "/api/admin/audit", "監査ログ（管理者）"),
     Endpoint("POST", "/v1/logs・/v1/metrics・/v1/traces", "OTLP/HTTP の取り込み（ingest スコープ。stream-name ヘッダーでストリーム）"),
     Endpoint("POST", "/api/ingest/{stream}/_json", "JSON のログの取り込み（オブジェクトかその配列。_multi は NDJSON）")

@@ -67,6 +67,13 @@ class AccessSpec extends sbirds.testkit.DbSuite("skorimako") {
   private val outsider = Viewer(admin = false, Set("staff"), Some("outsider"))
   private val member = Viewer(admin = false, Set("ops"), Some("member"))
 
+  test("システム管理者も、閲覧できるグループに入っていなければ見られない（取り込みだけは書ける）") {
+    val u = User(UUID.randomUUID(), "s", "管理者", None, None, isAdmin = true, disabled = false, "UTC")
+    val s = AuthSession(u, Nil, isAdmin = true)
+    assertEquals((s.viewer.admin, s.ingestViewer.admin), (false, true))
+    assertEquals(AuthSession(u, Nil, isAdmin = false).ingestViewer.admin, false)
+  }
+
   /** ops だけが見られるストリームを作り、1 行のファイルを置く。 */
   private def secretStream(env: Env, streamType: String, name: String, service: String): IO[StreamRow] =
     for {
