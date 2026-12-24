@@ -32,7 +32,7 @@ def customLabel = Store.range.mapC(r => if (r.preset == "custom") r.label else "
 
 <template>
   <div class="tr">
-    <select :value="preset" @change="pick(Dom.value(event))">
+    <select :value="preset" @change="pick(event.value)">
       <option v-for="p in TimeSel.presets" :value="p._1">{{ p._2 }}</option>
       <option value="custom">{{ customLabel }}</option>
     </select>

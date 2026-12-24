@@ -166,7 +166,7 @@ def visibleScopes = Store.isAdmin.mapC(a => KeyScope.all.filter(sc => a || sc !=
     </div>
     <p><button @click="saveMe(s)">保存</button></p>
     <label class="field"><span>画面の色（この端末）</span>
-      <select :value="Theme.current" @change="Theme.set(Dom.value(event))"><option v-for="o in Theme.options" :value="o._1">{{ o._2 }}</option></select></label>
+      <select :value="Theme.current" @change="Theme.set(event.value)"><option v-for="o in Theme.options" :value="o._1">{{ o._2 }}</option></select></label>
 
     <h2>通知</h2>
     <p class="muted small">あなたが作ったアラートのルールと、あなた宛ての {{ AppNames.of("stui") }} の DM を通知先にしたルールが、発生・解消したときに届きます（ミュート中は届きません）。</p>

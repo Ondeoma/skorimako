@@ -153,16 +153,16 @@ def sel(cur: RV[String], v: String) = cur.mapC(_ == v)
   <div class="pb">
     <div class="pb-grid">
       <label class="field"><span>データ</span>
-        <select @change="setType(s, props, Dom.value(event))">
+        <select @change="setType(s, props, event.value)">
           <option v-for="t in types" :value="t" :selected="sel(s.st, t)">{{ StreamType.label(t) }}</option>
         </select></label>
       <label class="field"><span>サービス</span>
-        <select @change="setService(s, props, Dom.value(event))">
+        <select @change="setService(s, props, event.value)">
           <option value="" :selected='sel(s.service, "")'>すべて</option>
           <option v-for="n in Store.serviceNames" :value="n" :selected="sel(s.service, n)">{{ n }}</option>
         </select></label>
       <label v-if="notMetrics(s)" class="field"><span>ストリーム</span>
-        <select @change="setStream(s, props, Dom.value(event))">
+        <select @change="setStream(s, props, event.value)">
           <option v-for="x in s.streams" :value="x.name" :selected="sel(s.stream, x.name)">{{ x.name }}</option>
         </select></label>
       <div v-if="isMetrics(s)" class="field grow"><span>{{ metricHint(s) }}</span>
@@ -172,32 +172,32 @@ def sel(cur: RV[String], v: String) = cur.mapC(_ == v)
 
     <div class="pb-grid">
       <label class="field"><span>集計</span>
-        <select @change="set(s, props)(s.measure := Dom.value(event))">
+        <select @change="set(s, props)(s.measure := event.value)">
           <option v-for="m in measures(s)" :value="m" :selected="sel(s.measure, m)">{{ MetricAgg.label(m) }}</option>
         </select></label>
       <label v-if="needField(s)" class="field"><span>集計する列</span>
-        <select @change="set(s, props)(s.field := Dom.value(event))">
+        <select @change="set(s, props)(s.field := event.value)">
           <option value="" :selected='sel(s.field, "")'>選んでください</option>
           <option v-for="f in numFields(s)" :value="f" :selected="sel(s.field, f)">{{ f }}</option>
         </select></label>
       <label class="field"><span>分ける（系列・行）</span>
-        <select @change="set(s, props)(s.group := Dom.value(event))">
+        <select @change="set(s, props)(s.group := event.value)">
           <option value="" :selected='sel(s.group, "")'>分けない</option>
           <option v-for="f in textFields(s)" :value="f" :selected="sel(s.group, f)">{{ f }}</option>
         </select></label>
       <label v-if="showTop(s)" class="field"><span>上位</span>
-        <select @change="set(s, props)(s.topN := Dom.value(event))">
+        <select @change="set(s, props)(s.topN := event.value)">
           <option v-for='n in List("5", "10", "20", "50")' :value="n" :selected="sel(s.topN, n)">{{ n }}</option>
         </select></label>
     </div>
 
     <div class="field"><span>条件</span>
       <div v-for="fi in indexed(s)" class="pb-filter">
-        <select @change="setFilter(s, props, fi._2, fi._1.copy(field = Dom.value(event)))">
+        <select @change="setFilter(s, props, fi._2, fi._1.copy(field = event.value))">
           <option value="" :selected='fi._1.field.isEmpty'>列を選ぶ</option>
           <option v-for="f in allFields(s)" :value="f" :selected="fi._1.field == f">{{ f }}</option>
         </select>
-        <select @change="setFilter(s, props, fi._2, fi._1.copy(op = Dom.value(event)))">
+        <select @change="setFilter(s, props, fi._2, fi._1.copy(op = event.value))">
           <option v-for="o in PanelOp.all" :value="o" :selected="fi._1.op == o">{{ PanelOp.label(o) }}</option>
         </select>
         <div v-if='fi._1.op != "exists"' class="grow">

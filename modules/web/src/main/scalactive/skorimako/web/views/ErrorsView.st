@@ -111,12 +111,12 @@ def delivStatus(d: ErrorDeliveryDto): String = d.status match { case "sent" => "
 
     <div v-if='isTab(s, "list")'>
       <div class="row filters">
-        <select :value="Store.service" @change="pickService(s, Dom.value(event))"><option value="">すべてのサービス</option>
+        <select :value="Store.service" @change="pickService(s, event.value)"><option value="">すべてのサービス</option>
           <option v-for="x in services(s)" :value="x" :selected="Store.service.mapC(_ == x)">{{ x }}</option></select>
-        <select v-if="envs(s).mapC(_.nonEmpty)" :value="s.env" @change="pickEnv(s, Dom.value(event))"><option value="">すべての環境</option>
+        <select v-if="envs(s).mapC(_.nonEmpty)" :value="s.env" @change="pickEnv(s, event.value)"><option value="">すべての環境</option>
           <option v-for="x in envs(s)" :value="x" :selected="s.env.mapC(_ == x)">{{ x }}</option></select>
         <span class="chips"><button v-for="x in statuses" :class="statusCls(s, x._1)" @click="setStatus(s, x._1)">{{ x._2 }}</button></span>
-        <select :value="s.sort" @change="pickSort(s, Dom.value(event))"><option v-for="x in sorts" :value="x._1" :selected="s.sort.mapC(_ == x._1)">{{ x._2 }}</option></select>
+        <select :value="s.sort" @change="pickSort(s, event.value)"><option v-for="x in sorts" :value="x._1" :selected="s.sort.mapC(_ == x._1)">{{ x._2 }}</option></select>
         <span class="muted small grow right">{{ summary(s) }}<span v-if="s.loading">・読み込み中…</span></span>
       </div>
       <p v-if="s.list.mapC(l => l.isEmpty && !s.loading.v)" class="empty">この期間・条件のエラーはありません。ログ（ERROR 以上・例外付き）・トレースの例外・フロントエンドのエラーを、例外の種類ごとにまとめて出します。</p>
@@ -151,9 +151,9 @@ def delivStatus(d: ErrorDeliveryDto): String = d.status match { case "sent" => "
         <p v-if="s.dests.mapC(_.isEmpty)" class="muted small">通知先がありません（<a href="/alerts?tab=dests" @click.prevent='Store.go("/alerts?tab=dests")'>アラートの通知先</a>で追加します）。</p>
         <label v-for="d in s.dests" class="check"><input type="checkbox" :checked="destOn(s, d.id)" :disabled="Store.isAdmin.mapC(!_)" @change="toggleDest(s, d.id)"> {{ d.name }}</label>
         <h3>知らせること</h3>
-        <label class="check"><input type="checkbox" :checked='flag(s, "new")' :disabled="Store.isAdmin.mapC(!_)" @change='setFlag(s, "new", Dom.checked(event))'> 🆕 新しい種類</label>
-        <label class="check"><input type="checkbox" :checked='flag(s, "regression")' :disabled="Store.isAdmin.mapC(!_)" @change='setFlag(s, "regression", Dom.checked(event))'> 🔁 再発</label>
-        <label class="check"><input type="checkbox" :checked='flag(s, "spike")' :disabled="Store.isAdmin.mapC(!_)" @change='setFlag(s, "spike", Dom.checked(event))'> 📈 急増</label>
+        <label class="check"><input type="checkbox" :checked='flag(s, "new")' :disabled="Store.isAdmin.mapC(!_)" @change='setFlag(s, "new", event.checked)'> 🆕 新しい種類</label>
+        <label class="check"><input type="checkbox" :checked='flag(s, "regression")' :disabled="Store.isAdmin.mapC(!_)" @change='setFlag(s, "regression", event.checked)'> 🔁 再発</label>
+        <label class="check"><input type="checkbox" :checked='flag(s, "spike")' :disabled="Store.isAdmin.mapC(!_)" @change='setFlag(s, "spike", event.checked)'> 📈 急増</label>
         <div class="row">
           <label class="field"><span>再発・急増の通知の間隔（分）</span><input type="number" min="1" v-model="s.nInterval" :disabled="Store.isAdmin.mapC(!_)"></label>
           <label class="field grow"><span>対象のサービス（カンマ区切り。空ならすべて）</span><input type="text" v-model="s.nServices" placeholder="skea, stui" :disabled="Store.isAdmin.mapC(!_)"></label>

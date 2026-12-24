@@ -113,7 +113,7 @@ def isTab(s: State, t: String) = s.tab.mapC(_ == t)
 <template>
   <div class="page wide">
     <div class="toolbar"><h1 class="grow">フロントエンド</h1>
-      <select :value="s.app" @change="pick(s, Dom.value(event))"><option v-for="a in s.apps" :value="a.id.toString" :selected="s.app.mapC(_ == a.id.toString)">{{ a.name }}</option></select>
+      <select :value="s.app" @change="pick(s, event.value)"><option v-for="a in s.apps" :value="a.id.toString" :selected="s.app.mapC(_ == a.id.toString)">{{ a.name }}</option></select>
       <TimeRange /></div>
     <nav class="tabs">
       <button :class='tabCls(s, "overview")' @click='s.tab := "overview"'>概要</button>

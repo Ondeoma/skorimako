@@ -274,7 +274,7 @@ skorimako はチームのためのオブザーバビリティ基盤です（ロ�
 
 ## 9. MCP
 
-- `POST /mcp`（Streamable HTTP、JSON 応答）。APIキー（Bearer）だけを受け付ける（ingest だけのキーは不可）。
+- `POST /mcp`（Streamable HTTP、JSON 応答）。APIキー（Bearer）か、sruru が MCP 用に出したアクセストークン（OAuth）を受け付ける（ingest だけのキーは不可）。
 - ツール: `get_me`・`list_streams`・`get_stream_schema`・`search_logs`・`query_sql`・`query_metrics`・`query_promql`・`search_traces`・`get_trace`・`service_map`・`list_alerts`・
   `list_alert_events`・`list_errors`・`get_error`・`set_error_status`、そして画面でできるすべてのための `list_api_endpoints`・`call_api`。どのツールも内部で REST API を同じキーで呼ぶ。
 

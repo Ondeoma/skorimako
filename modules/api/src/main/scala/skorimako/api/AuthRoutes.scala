@@ -19,7 +19,7 @@ final class AuthRoutes(oidc: Option[OidcClient], users: UserStore, val sessions:
     case req @ GET -> Root / "auth" / "login" => getAuthLogin(req)
     case req @ GET -> Root / "auth" / "callback" => getAuthCallback(req)
     case req @ POST -> Root / "auth" / "logout" => postAuthLogout(req)
-    case req @ POST -> Root / "auth" / "dev-login" if cfg.devLogin => postAuthDevLogin(req)
+    case req @ POST -> Root / "auth" / "dev-login" if cfg.devLogin && oidc.isEmpty => postAuthDevLogin(req)
     case GET -> Root / "api" / "client-config" => getClientConfig()
   }
 

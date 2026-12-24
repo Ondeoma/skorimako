@@ -14,11 +14,6 @@ object Api extends sbirds.web.ApiBase {
 
   def clientConfig(): Future[ClientConfigDto] = get[ClientConfigDto]("/api/client-config")
   def me(): Future[MeDto] = get[MeDto]("/api/me")
-  def devLogin(name: String, email: String, admin: Boolean, returnTo: String): Future[Json] =
-    post[Json](
-      "/auth/dev-login",
-      Json.obj("name" -> name.asJson, "email" -> email.asJson, "admin" -> admin.asJson, "returnTo" -> returnTo.asJson)
-    )
 
   /** ログアウトして、次に開く URL（IdP のログアウト画面か「/」）を返す. */
   def logout(): Future[String] = post[Json]("/auth/logout").map(_.hcursor.get[String]("redirect").getOrElse("/"))

@@ -130,7 +130,7 @@ def name(s: State) = s.d.mapC(_.map(_.name).getOrElse(""))
       <h2>パネル</h2>
       <label class="field"><span>題名</span><input type="text" v-model="s.title" @input="s.autoTitle := false"></label>
       <div class="row">
-        <label class="field"><span>表示</span><select @change="setKind(s, Dom.value(event))">
+        <label class="field"><span>表示</span><select @change="setKind(s, event.value)">
           <option v-for="k in PanelKind.all" :value="k" :selected="s.kind.mapC(_ == k)">{{ PanelKind.label(k) }}</option></select></label>
         <label class="field"><span>幅（4分の）</span><select v-model="s.width"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
         <label class="field"><span>単位（ms・By・%・/s）</span><input type="text" v-model="s.unit" size="6" @input="s.autoUnit := false"></label>

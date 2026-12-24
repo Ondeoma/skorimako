@@ -17,7 +17,7 @@ def cls = Store.service.mapC(v => if (v.nonEmpty) "sp on" else "sp")
 </script>
 
 <template>
-  <select :class="cls" title="サービスで絞り込む" @change="Store.setService(Dom.value(event))">
+  <select :class="cls" title="サービスで絞り込む" @change="Store.setService(event.value)">
     <option value="" :selected='Store.service.mapC(_.isEmpty)'>すべてのサービス</option>
     <option v-for="n in Store.serviceNames" :value="n" :selected="Store.service.mapC(_ == n)">{{ n }}</option>
   </select>

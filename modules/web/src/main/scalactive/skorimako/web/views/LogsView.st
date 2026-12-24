@@ -159,7 +159,7 @@ def traceLink(k: String, j: Json): Boolean = k == "trace_id" && Fmt.cell(j).nonE
   <div class="page wide">
     <div class="toolbar">
       <h1 class="grow">ログ</h1>
-      <select :value="s.stream" @change="changeStream(s, Dom.value(event))">
+      <select :value="s.stream" @change="changeStream(s, event.value)">
         <option v-for="st in s.streams" :value="st.name" :selected="s.stream.mapC(_ == st.name)">{{ st.name }}</option>
       </select>
       <ServicePicker />

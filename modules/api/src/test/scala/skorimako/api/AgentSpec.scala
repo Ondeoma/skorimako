@@ -57,7 +57,7 @@ class AgentSpec extends sbirds.testkit.DbSuite("skorimako") {
           "/api/admin/agents",
           Some(CreateAgentReq("skakapo").asJson)
         ).flatMap(_.as[AgentAccountDto])
-        k <- as(ac, Method.POST, s"/api/admin/agents/${a.id}/keys", Some(CreateAgentKeyReq("大阪").asJson))
+        k <- as(ac, Method.POST, s"/api/admin/agents/${a.id}/keys", Some(CreateAgentKeyReq("予備の環境").asJson))
           .flatMap(_.as[CreatedAgentKeyDto])
         _ = assert(k.key.startsWith("sko_"), k.key)
         // 専用アカウントは利用者の一覧に出ず、管理者にもできない

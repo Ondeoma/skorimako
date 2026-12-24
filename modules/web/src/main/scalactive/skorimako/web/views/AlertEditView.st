@@ -176,9 +176,9 @@ def stateLine(s: State) = s.rule.mapC(_.map(r => s"${AlertState.label(r.state)}�
     <h2>何を見るか</h2>
     <div class="row">
       <label class="field"><span>データの種類</span>
-        <select :value="s.streamType" @change="changeType(s, Dom.value(event))"><option v-for="t in StreamType.all" :value="t" :selected="s.streamType.mapC(_ == t)">{{ StreamType.label(t) }}</option></select></label>
+        <select :value="s.streamType" @change="changeType(s, event.value)"><option v-for="t in StreamType.all" :value="t" :selected="s.streamType.mapC(_ == t)">{{ StreamType.label(t) }}</option></select></label>
       <label class="field grow"><span>ストリーム</span>
-        <input type="text" list="alert-streams" :value="s.stream" @change="changeStream(s, Dom.value(event))">
+        <input type="text" list="alert-streams" :value="s.stream" @change="changeStream(s, event.value)">
         <datalist id="alert-streams"><option v-for="st in s.streams" :value="st.name"></option></datalist></label>
     </div>
     <div class="row">

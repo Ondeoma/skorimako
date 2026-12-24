@@ -1,10 +1,11 @@
 package skorimako.web
 
+import io.github.ondeoma.scalactive.effects.Effects.useResizeObserver
 import org.scalajs.dom
 
 import scala.scalajs.js
 
-/** 描いたグラフ. 幅の変化（ResizeObserver）とダークモードの切り替え（色を取り直す）に追従する. */
+/** 描いたグラフ. 幅の変化とダークモードの切り替え（色を取り直す）に追従する. */
 final class ChartHandle private[web] (el: dom.HTMLElement, initial: ChartSpec) {
 
   private var plot: js.Dynamic = null
@@ -25,11 +26,10 @@ final class ChartHandle private[web] (el: dom.HTMLElement, initial: ChartSpec) {
 
   draw()
 
-  private val onResize: js.Function0[Unit] = () =>
+  private val ro = useResizeObserver(el) { (_, _) =>
     if (plot != null)
       plot.setSize(js.Dynamic.literal(width = math.max(200, el.clientWidth), height = ChartFacade.height(current)))
-  private val ro = js.Dynamic.newInstance(js.Dynamic.global.ResizeObserver)(onResize)
-  ro.observe(el)
+  }
 
   private val mq = dom.window.matchMedia("(prefers-color-scheme: dark)").asInstanceOf[js.Dynamic]
   private val onTheme: js.Function1[js.Any, Unit] = _ => draw()
@@ -38,7 +38,7 @@ final class ChartHandle private[web] (el: dom.HTMLElement, initial: ChartSpec) {
   def update(s: ChartSpec): Unit = { current = s; draw() }
 
   def destroy(): Unit = {
-    ro.disconnect()
+    ro.abort()
     mq.removeEventListener("change", onTheme)
     if (plot != null) { plot.destroy(); plot = null }
     el.innerHTML = ""
