@@ -78,7 +78,7 @@ object ChartFacade {
   private[web] def height(spec: ChartSpec): Int = if (spec.height > 0) spec.height else 220
 
   private[web] def options(el: dom.HTMLElement, spec: ChartSpec): js.Object = {
-    val fg = cssVar("--muted", "#64748b")
+    val fg = cssVar("--muted", "#475569")
     val grid = cssVar("--line", "#e2e8f0")
     val bars = spec.kind == "bar"
     val series = spec.series.zipWithIndex.map {
