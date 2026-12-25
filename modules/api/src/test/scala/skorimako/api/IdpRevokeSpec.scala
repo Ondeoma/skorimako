@@ -223,4 +223,8 @@ class IdpRevokeSpec extends sbirds.testkit.DbSuite("skorimako") {
       }
     }
   }
+
+  withEnv("値の変更の知らせで、名前・メールアドレス・画像をログインを待たずに合わせる") { env =>
+    env.users.upsert(newSub, "名前を変える人", None, None).flatMap(u => sbirds.testkit.IdpUpdatedCheck(env.xa, env.h, u.sub))
+  }
 }

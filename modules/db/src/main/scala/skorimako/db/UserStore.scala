@@ -8,6 +8,7 @@ import doobie.implicits.*
 import doobie.postgres.implicits.*
 import doobie.postgres.circe.jsonb.implicits.*
 import io.circe.Json
+import sbirds.auth.IdpProfile
 import sbirds.shared.AgentAccounts
 import skorimako.core.*
 import skorimako.shared.*
@@ -93,6 +94,9 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa)
 
   /** IdP で止めた印だけを外す（管理者が手で付けた disabled は変えない）。外した人の id を返す。 */
   def idpRestore(sub: String): IO[Option[UUID]] = tx(idp.restore(sub))
+
+  /** IdP で値が変わった: 名前・メールアドレス・アイコンの URL を合わせる（無い値は今のまま。知らない sub は何もしない）。 */
+  def updateFromIdp(sub: String, p: IdpProfile): IO[Unit] = tx(idp.update(sub, p)).void
 
   /** IdP との照らし合わせに使う sub の一覧（止めた人も含める。開発用のログインの人は除く）。 */
   def oidcSubs: IO[List[String]] = tx(idp.subs(List(IdpRevokeSql.DevPrefix, AgentAccounts.Prefix)))
