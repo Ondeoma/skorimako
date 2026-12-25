@@ -167,6 +167,7 @@ def visibleScopes = Store.isAdmin.mapC(a => KeyScope.all.filter(sc => a || sc !=
     <p><button @click="saveMe(s)">保存</button></p>
     <label class="field"><span>画面の色（この端末）</span>
       <select :value="Theme.current" @change="Theme.set(event.value)"><option v-for="o in Theme.options" :value="o._1">{{ o._2 }}</option></select></label>
+    <TimeSettings />
 
     <h2>通知</h2>
     <p class="muted small">あなたが作ったアラートのルールと、あなた宛ての {{ AppNames.of("stui") }} の DM を通知先にしたルールが、発生・解消したときに届きます（ミュート中は届きません）。</p>
@@ -189,7 +190,7 @@ def visibleScopes = Store.isAdmin.mapC(a => KeyScope.all.filter(sc => a || sc !=
           <tr v-for="k in s.keys" :key="k.id">
             <td>{{ k.name }}</td><td class="key">{{ k.prefix }}…</td><td class="small">{{ k.scopes.mkString(", ") }}</td>
             <td class="small">{{ streamsLabel(k) }} <button class="small" @click="editStreams(s, k)">変える</button></td>
-            <td class="small">{{ k.expiresAt.map(Fmt.dateTime).getOrElse("なし") }}</td><td class="small">{{ k.lastUsedAt.map(Fmt.ago).getOrElse("-") }}</td>
+            <td class="small">{{ k.expiresAt.map(Fmt.dateTime).getOrElse("なし") }}</td><td class="small" :title='k.lastUsedAt.map(Fmt.dateTime).getOrElse("")'>{{ k.lastUsedAt.map(Fmt.ago).getOrElse("-") }}</td>
             <td><button class="small danger" @click="revoke(s, k)">失効</button></td>
           </tr>
         </tbody>

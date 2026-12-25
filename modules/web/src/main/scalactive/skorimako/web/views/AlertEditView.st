@@ -244,7 +244,7 @@ def stateLine(s: State) = s.rule.mapC(_.map(r => s"${AlertState.label(r.state)}�
       <h2>履歴</h2>
       <p v-if="s.events.mapC(_.isEmpty)" class="muted">ありません</p>
       <div v-for="e in s.events" :key="e.id" class="row ev"><span>{{ evIcon(e) }}</span><span class="grow">{{ e.message }}<span class="muted small">{{ evLabel(e) }}</span></span>
-        <span class="muted small">{{ Fmt.dateTime(e.at) }}</span></div>
+        <span class="muted small" :title="Fmt.dateTime(e.at)">{{ Fmt.at(e.at) }}</span></div>
     </template>
   </div>
 </template>

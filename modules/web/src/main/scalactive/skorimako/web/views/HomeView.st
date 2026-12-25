@@ -67,7 +67,7 @@ def nonMetric(s: State) = streams(s).mapC(_.filter(_.streamType != StreamType.Me
     <h2>最近のアラートの履歴</h2>
     <p v-if="events(s).mapC(_.isEmpty)" class="muted">ありません</p>
     <div v-for="e in events(s)" :key="e.id" class="row ev">
-      <span>{{ evIcon(e) }}</span><span class="grow">{{ e.message }}</span><span class="muted small">{{ Fmt.ago(e.at) }}</span>
+      <span>{{ evIcon(e) }}</span><span class="grow">{{ e.message }}</span><span class="muted small" :title="Fmt.dateTime(e.at)">{{ Fmt.ago(e.at) }}</span>
     </div>
 
     <h2>ストリーム</h2>

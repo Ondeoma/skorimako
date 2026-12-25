@@ -152,7 +152,7 @@ def status(d: DeliveryDto): String = d.status match { case "sent" => "送信済�
     <div v-if='isTab(s, "events")'>
       <p v-if="s.events.mapC(_.isEmpty)" class="empty">履歴はまだありません</p>
       <div v-for="e in s.events" :key="e.id" class="ev row" @click='Store.go("/alerts/" + e.ruleId)'>
-        <span>{{ evIcon(e) }}</span><span class="grow">{{ e.message }}</span><span class="muted small nowrap">{{ Fmt.dateTime(e.at) }}</span>
+        <span>{{ evIcon(e) }}</span><span class="grow">{{ e.message }}</span><span class="muted small nowrap" :title="Fmt.dateTime(e.at)">{{ Fmt.at(e.at) }}</span>
       </div>
     </div>
 

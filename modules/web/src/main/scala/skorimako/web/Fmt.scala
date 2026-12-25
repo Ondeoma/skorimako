@@ -22,19 +22,11 @@ object Fmt {
     ms(us / 1000.0) + "." + pad(d.getMilliseconds(), 3)
   }
 
-  def dateTime(t: Timestamp): String = ms(t.toEpochMilli).take(16)
+  // 日時の表示（2026/11/15 09:30・「3分前」）は sbirds-lib
+  export sbirds.web.Dates.{ago, at, dateTime}
 
-  /** 「3分前」など. */
-  def ago(t: Timestamp): String = agoMs(t.toEpochMilli)
-
-  def agoMs(t: Double): String = {
-    val diff = (js.Date.now() - t) / 1000
-    if (diff < 60) "たった今"
-    else if (diff < 3600) s"${(diff / 60).toInt}分前"
-    else if (diff < 86400) s"${(diff / 3600).toInt}時間前"
-    else if (diff < 86400 * 30) s"${(diff / 86400).toInt}日前"
-    else ms(t).take(10)
-  }
+  /** ミリ秒の日時の「3分前」など. */
+  def agoMs(t: Double): String = ago(Timestamp(new js.Date(t).toISOString()))
 
   export sbirds.web.Formats.bytes
 

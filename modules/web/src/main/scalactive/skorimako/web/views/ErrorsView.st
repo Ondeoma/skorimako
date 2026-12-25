@@ -134,8 +134,8 @@ def delivStatus(d: ErrorDeliveryDto): String = d.status match { case "sent" => "
                 <div class="muted">{{ ErrorSource.label(g.source) }}</div></td>
               <td class="right nowrap"><b>{{ Fmt.count(g.rangeCount) }}</b><div class="small muted">全体 {{ Fmt.count(g.count) }}</div></td>
               <td><span class="spark"><i v-for="h in bars(g)" :style="h"></i></span></td>
-              <td class="small muted nowrap">{{ Fmt.ago(g.firstSeen) }}</td>
-              <td class="small nowrap">{{ Fmt.ago(g.lastSeen) }}</td>
+              <td class="small muted nowrap" :title="Fmt.dateTime(g.firstSeen)">{{ Fmt.ago(g.firstSeen) }}</td>
+              <td class="small nowrap" :title="Fmt.dateTime(g.lastSeen)">{{ Fmt.ago(g.lastSeen) }}</td>
               <td class="small mono nowrap">{{ version(g.lastVersion) }}</td>
             </tr>
           </tbody>
