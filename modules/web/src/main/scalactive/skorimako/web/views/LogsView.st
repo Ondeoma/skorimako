@@ -240,7 +240,7 @@ def traceLink(k: String, j: Json): Boolean = k == "trace_id" && Fmt.cell(j).nonE
 
 <style scoped>
 .fq { width: 100%; margin-bottom: .3rem; }
-.live.on { background: var(--ok); border-color: var(--ok); color: #fff; }
+.live.on { background: var(--ok); border-color: var(--ok); color: var(--on-accent); }
 .logs td { vertical-align: top; }
 .msg { white-space: pre-wrap; word-break: break-all; min-width: 360px; font-size: .8rem; }
 tr.detail > td { background: var(--side); }

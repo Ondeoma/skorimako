@@ -8,6 +8,7 @@
   --hover: #f1f5f9;
   --accent: #2563eb;
   --accent-weak: rgba(37, 99, 235, .12);
+  --on-accent: #ffffff;
   --danger: #dc2626;
   --ok: #16a34a;
   --warn: #d97706;
@@ -31,6 +32,7 @@
     --hover: #1a2436;
     --accent: #60a5fa;
     --accent-weak: rgba(96, 165, 250, .16);
+    --on-accent: #0b1220;
     --danger: #f87171;
     --ok: #4ade80;
     --warn: #fbbf24;
@@ -52,6 +54,7 @@
   --hover: #1a2436;
   --accent: #60a5fa;
   --accent-weak: rgba(96, 165, 250, .16);
+  --on-accent: #0b1220;
   --danger: #f87171;
   --ok: #4ade80;
   --warn: #fbbf24;
@@ -87,7 +90,7 @@ button:hover, .btn:hover { background: var(--hover); text-decoration: none; }
 button:disabled { opacity: .5; cursor: default; }
 /* 入力欄の案内の字（既定の色は暗い地で読みにくい） */
 ::placeholder { color: var(--muted); opacity: .85; }
-button.primary, .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.primary, .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 button.primary:hover { filter: brightness(1.08); }
 button.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
 button.ghost { border-color: transparent; background: transparent; }
@@ -144,7 +147,7 @@ table.list tr.clickable:hover td { background: var(--hover); }
 
 .chips { display: flex; flex-wrap: wrap; gap: .35rem; }
 .chip { font-size: .82rem; padding: .2rem .7rem; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); cursor: pointer; }
-.chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.chip.active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 
 .modal-bg { position: fixed; inset: 0; background: rgba(2, 6, 23, .62); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); z-index: 1000;
   display: flex; align-items: flex-start; justify-content: center; padding: 6vh 1rem 1rem; overflow-y: auto; animation: scrim-in .15s ease-out; }
@@ -159,7 +162,7 @@ table.list tr.clickable:hover td { background: var(--hover); }
 
 .toasts { position: fixed; right: 1rem; bottom: 1rem; z-index: 2000; display: flex; flex-direction: column; gap: .5rem; max-width: min(380px, calc(100vw - 2rem)); }
 .toast { background: var(--fg); color: var(--bg); border-radius: 9px; padding: .6rem .9rem; box-shadow: var(--shadow); font-size: .88rem; display: flex; gap: .6rem; align-items: flex-start; animation: toast-in .2s ease-out; }
-.toast.error { background: var(--danger); color: #fff; }
+.toast.error { background: var(--danger); color: var(--on-accent); }
 .toast button { color: inherit; border-color: transparent; background: transparent; padding: 0 .3rem; }
 @keyframes toast-in { from { transform: translateY(10px); opacity: 0 } to { transform: none; opacity: 1 } }
 
@@ -187,7 +190,7 @@ table.list tr.clickable:hover td { background: var(--hover); }
 
 /* サイドバー（ライト・ダークとも濃い色） */
 :root { --side-bg: #1f2a36; --side-fg: #f1f5f9; --side-muted: #b6c2d6; --side-hover: rgba(255, 255, 255, .09); --side-active: #4d7c2a;
-  --lv-error: #dc2626; --lv-warn: #d97706; --lv-info: #2563eb; --lv-debug: #64748b; }
+  --lv-error: #dc2626; --lv-warn: #b45309; --lv-info: #2563eb; --lv-debug: #64748b; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --side-bg: #080d18; --side-active: #4d7c2a; } }
 :root[data-theme="dark"] { --side-bg: #080d18; --side-active: #4d7c2a; }
 
